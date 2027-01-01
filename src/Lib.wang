@@ -20,6 +20,7 @@ import "./TiledDense.wang" as TiledDense;
 import "./ProjectionStream.wang" as ProjectionStream;
 import "./VerifiedProjectionFile.wang" as VerifiedProjectionFile;
 import "./VerifiedTensorFile.wang" as VerifiedTensorFile;
+import "./VerifiedGroupedLayer.wang" as VerifiedGroupedLayer;
 
 pub class VoiceProfile {
     Id: string;
@@ -269,4 +270,12 @@ pub fn GatherVerifiedRows(path: string, expectedFileBytes: int64, expectedPrefix
 }
 pub fn ReadVerifiedVector(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, vectorElements: int32, expectedRangeSha256: string, maxHeaderBytes: int32, maxTensors: int32, maxRangeBytes: int64, maxTotalRawBytes: int64, maxElements: int64) -> VerifiedTensorFile.VerifiedTensorValues {
     return VerifiedTensorFile.ReadVerifiedVector(path,expectedFileBytes,expectedPrefixSha256,tensorName,vectorElements,expectedRangeSha256,maxHeaderBytes,maxTensors,maxRangeBytes,maxTotalRawBytes,maxElements);
+}
+
+// Execute a checked grouped layer directly over verified selected on-disk weights.
+pub fn RunVerifiedGroupedLayer(input: List<float64>, file: VerifiedGroupedLayer.VerifiedLayerFile, priorKeys: List<float64>, priorValues: List<float64>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, geometry: GroupedTransformerBlock.GroupedBlockGeometry, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedGroupedLayer.VerifiedLayerResult {
+    return VerifiedGroupedLayer.RunVerifiedGroupedLayer(input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,geometry,budget);
+}
+pub fn RunQwen3TtsVerifiedLayer(role: string, index: int32, input: List<float64>, file: VerifiedGroupedLayer.VerifiedLayerFile, priorKeys: List<float64>, priorValues: List<float64>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedGroupedLayer.VerifiedLayerResult {
+    return VerifiedGroupedLayer.RunQwen3TtsVerifiedLayer(role,index,input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,budget);
 }

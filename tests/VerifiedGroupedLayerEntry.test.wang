@@ -1,0 +1,49 @@
+import "../src/Lib.wang" as WangTts;
+import "../src/VerifiedGroupedLayer.wang" as Layer;
+import "../src/GroupedTransformerBlock.wang" as Block;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn One(a: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); return result; }
+fn Spec(name: string,digest: string) -> Layer.VerifiedLayerTensor {
+    const hashes: List<string> = List.New(); hashes.Push(digest);
+    return new Layer.VerifiedLayerTensor { Name:name, RangeSha256:hashes };
+}
+fn Fixture() -> Layer.VerifiedLayerFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    tensors.Push(Spec("inputNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("query","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("key","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("value","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("queryNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("keyNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("attentionOutput","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("gate","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("up","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("down","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    return new Layer.VerifiedLayerFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn Geometry() -> Block.GroupedBlockGeometry {
+    return new Block.GroupedBlockGeometry { Hidden:2, QueryHeads:1, KeyValueHeads:1, HeadFeatures:2,
+        FeedForward:2, RotaryFeatures:2, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+}
+fn Budget() -> Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:11, MaxWindowBytes:8, MaxElements:67,
+        MaxWork:32, MaxTileWork:4, MaxRawWeightBytes:144 };
+}
+fn Near(actual: float64,expected: float64) { Assert(Math.Abs(actual-expected)<0.00000001); }
+@Test
+fn VerifiedGroupedLayerPackageEntry() {
+    const empty: List<float64> = List.New();
+    const file=Fixture(); const input=Pair(2.0,1.0);
+    const result=WangTts.RunVerifiedGroupedLayer(input,file,empty,empty,0,One(1.0),One(0.0),1,Geometry(),Budget());
+    Assert(result.Ok); AssertEq(result.CacheRows,1); AssertEq(result.Output.Len(),2);
+    Near(result.Output.Get(0),4.5127031761492695); Near(result.Output.Get(1),1.8936737772085126);
+    Near(result.KeyCache.Get(0),1.2649104316120412); Near(result.KeyCache.Get(1),0.6324552158060206);
+    Near(result.ValueCache.Get(0),1.2649108110852147); Near(result.ValueCache.Get(1),0.6324554055426074);
+    const low=Budget(); low.MaxWork=31;
+    const denied=WangTts.RunVerifiedGroupedLayer(input,file,empty,empty,0,One(1.0),One(0.0),1,Geometry(),low);
+    AssertEq(denied.Code,"WorkBudget"); AssertEq(denied.Output.Len(),0); AssertEq(denied.KeyCache.Len(),0);
+    const wrong=WangTts.RunQwen3TtsVerifiedLayer("CodePredictorLayer",0,input,file,empty,empty,0,One(1.0),One(0.0),1,Budget());
+    AssertEq(wrong.Code,"ProfileTensorName:0"); AssertEq(wrong.Output.Len(),0);
+}

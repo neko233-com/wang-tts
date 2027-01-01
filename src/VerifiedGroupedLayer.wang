@@ -1,0 +1,284 @@
+// Streamed verified grouped layer. No whole matrix loads or implicit provider.
+// Caller supplies stable local file, independently trusted prefix/range digests,
+// explicit positions/phases, input and prior K/V; no hidden model acquisition.
+import "./Tensor.wang" as Tensor;
+import "./GroupedAttention.wang" as Attention;
+import "./GroupedTransformerBlock.wang" as GroupedTransformerBlock;
+import "./TiledDense.wang" as Tiled;
+import "./VerifiedProjectionFile.wang" as Projection;
+import "./VerifiedTensorFile.wang" as WeightRead;
+
+pub class VerifiedLayerTensor {
+    Name: string;
+    RangeSha256: List<string>;
+}
+pub class VerifiedLayerFile {
+    Path: string;
+    Bytes: int64;
+    PrefixSha256: string;
+    Tensors: List<VerifiedLayerTensor>;
+}
+pub class VerifiedLayerBudget {
+    MaxHeaderBytes: int32;
+    MaxTensors: int32;
+    MaxWindowBytes: int64;
+    MaxElements: int64;
+    MaxWork: int64;
+    MaxTileWork: int64;
+    MaxRawWeightBytes: int64;
+}
+pub class VerifiedLayerResult {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Hidden: int32;
+    CacheRows: int32;
+    Output: List<float64>;
+    KeyCache: List<float64>;
+    ValueCache: List<float64>;
+}
+fn Failure(code: string) -> VerifiedLayerResult {
+    return new VerifiedLayerResult { Ok:false, Code:code, Rows:0, Hidden:0, CacheRows:0, Output:List.New(), KeyCache:List.New(), ValueCache:List.New() };
+}
+fn TensorFailure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok:false, Code:code, Rows:0, Columns:0, Values:List.New() };
+}
+fn ValidValue(value: float64) -> bool {
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn ValidValues(values: List<float64>) -> bool {
+    for i in 0..values.Len() { if (!ValidValue(values.Get(i))) { return false; } }
+    return true;
+}
+fn UnitPhase(c: float64,s: float64) -> bool {
+    if (c != c || s != s) { return false; }
+    if (!(c >= -1.0 && c <= 1.0 && s >= -1.0 && s <= 1.0)) { return false; }
+    const norm=c*c+s*s;
+    return norm >= 0.999999 && norm <= 1.000001;
+}
+fn Residual(left: List<float64>,right: List<float64>,rows: int32,hidden: int32) -> Tensor.TensorResult {
+    const output: List<float64> = List.New();
+    for i in 0..(rows*hidden) {
+        const value=left.Get(i)+right.Get(i);
+        if (!ValidValue(value)) { return TensorFailure("ResidualValue"); }
+        output.Push(value);
+    }
+    return new Tensor.TensorResult { Ok:true, Code:"", Rows:rows, Columns:hidden, Values:output };
+}
+// Internal inputs have preflighted dimensions and already checked phases.
+// Normalize within each head (scale shared across heads), then rotate the
+// caller-selected even prefix. No materialized phase replication per head.
+fn NormalizeRotate(projected: List<float64>,scale: List<float64>,cosine: List<float64>,sine: List<float64>,rows: int32,heads: int32,g: GroupedTransformerBlock.GroupedBlockGeometry) -> Tensor.TensorResult {
+    if (!ValidValues(scale)) { return TensorFailure("InvalidScale"); }
+    const d=g.HeadFeatures; const r=g.RotaryFeatures; const half=r/2;
+    const output: List<float64> = List.New();
+    for row in 0..rows {
+        for head in 0..heads {
+            const base=(row*heads+head)*d;
+            var squares=0.0;
+            for column in 0..d {
+                const value=projected.Get(base+column);
+                squares += value*value;
+            }
+            const root=Math.Sqrt(squares/(d as float64)+g.Epsilon);
+            if (root != root || !(root>0.0)) { return TensorFailure("InvalidNorm"); }
+            for column in 0..d {
+                var value=0.0;
+                if (column < r) {
+                    var pair=column/2; var first=pair*2; var second=first+1;
+                    if (g.RotaryLayout == "SplitHalf") {
+                        pair=column%half; first=pair; second=pair+half;
+                    }
+                    const a=projected.Get(base+first)/root*scale.Get(first);
+                    const b=projected.Get(base+second)/root*scale.Get(second);
+                    if (!ValidValue(a) || !ValidValue(b)) { return TensorFailure("NormValue"); }
+                    const c=cosine.Get(row*half+pair); const s=sine.Get(row*half+pair);
+                    if (column == first) { value=a*c-b*s; } else { value=a*s+b*c; }
+                } else { value=projected.Get(base+column)/root*scale.Get(column); }
+                if (!ValidValue(value)) { return TensorFailure("OutputValue"); }
+                output.Push(value);
+            }
+        }
+    }
+    return new Tensor.TensorResult { Ok:true, Code:"", Rows:rows, Columns:heads*d, Values:output };
+}
+
+fn ValidDigest(value: string) -> bool {
+    if (value.Len()!=64) { return false; }
+    const data=value.AsBytes();
+    if (data.Len()!=64) { return false; }
+    for i in 0..64 {
+        const c=data[i];
+        if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }
+    }
+    return true;
+}
+fn ReadNorm(file: VerifiedLayerFile,index: int32,count: int32,b: VerifiedLayerBudget,room: int64) -> WeightRead.VerifiedTensorValues {
+    const t=file.Tensors.Get(index);
+    return WeightRead.ReadVerifiedVector(file.Path,file.Bytes,file.PrefixSha256,t.Name,count,t.RangeSha256.Get(0),
+        b.MaxHeaderBytes,b.MaxTensors,b.MaxWindowBytes,b.MaxWindowBytes,room);
+}
+fn Project(file: VerifiedLayerFile,index: int32,input: List<float64>,rows: int32,features: int32,columns: int32,b: VerifiedLayerBudget,room: int64) -> Tiled.DenseTileResult {
+    const t=file.Tensors.Get(index);
+    return Projection.ProjectVerifiedFile(file.Path,file.Bytes,file.PrefixSha256,t.Name,input,rows,features,columns,t.RangeSha256,
+        b.MaxHeaderBytes,b.MaxTensors,b.MaxWindowBytes,room,b.MaxWork,b.MaxTileWork);
+}
+// Wide row-major SwiGLU under exact logical input+output and finite value
+// budget. No full weight matrices: only already projected activations.
+pub fn SwiGluWide(gate: List<float64>,up: List<float64>,rows: int32,columns: int32,maxElements: int64) -> Tensor.TensorResult {
+    if (rows<1 || rows>4096 || columns<1 || columns>65536 || maxElements<1 || maxElements>1048576) { return TensorFailure("InvalidGeometryOrBudget"); }
+    const count=rows as int64*(columns as int64);
+    if (count*3>maxElements) { return TensorFailure("ElementBudget"); }
+    if (gate.Len() as int64!=count || up.Len() as int64!=count) { return TensorFailure("InvalidExtent"); }
+    if (!ValidValues(gate) || !ValidValues(up)) { return TensorFailure("InvalidValue"); }
+    const output: List<float64> = List.New();
+    for i in 0..(count as int32) {
+        const x=gate.Get(i);
+        var sigmoid=0.0;
+        if (x>=0.0) {
+            var e=0.0; if (x<=750.0) { e=Math.Exp(-x); }
+            sigmoid=1.0/(1.0+e);
+        } else {
+            var e=0.0; if (x>=-750.0) { e=Math.Exp(x); }
+            sigmoid=e/(1.0+e);
+        }
+        if (sigmoid!=sigmoid || !(sigmoid>=0.0 && sigmoid<=1.0)) { return TensorFailure("InvalidActivation"); }
+        const result=x*sigmoid*up.Get(i);
+        if (!ValidValue(result)) { return TensorFailure("OutputValue"); }
+        output.Push(result);
+    }
+    return new Tensor.TensorResult { Ok:true, Code:"", Rows:rows, Columns:columns, Values:output };
+}
+// Tensor spec order matches the source-derived Qwen layer planner:
+// InputNorm, Query, Key, Value, QueryNorm, KeyNorm, Output, PostNorm, Gate, Up, Down.
+// For generic explicit profiles only, names are caller-defined and distinct.
+class LayerAdmission {
+    Ok: bool;
+    Code: string;
+    Room: int64;
+}
+fn DenyAdmission(code: string) -> LayerAdmission {
+    return new LayerAdmission { Ok:false, Code:code, Room:0 };
+}
+fn AdmitLayer(input: List<float64>,file: VerifiedLayerFile,priorKeys: List<float64>,priorValues: List<float64>,
+    pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,g: GroupedTransformerBlock.GroupedBlockGeometry,b: VerifiedLayerBudget) -> LayerAdmission {
+    if (rows<1 || rows>4096 || pastRows<0 || pastRows>65535 || pastRows+rows>65536 || g.Hidden<1 || g.Hidden>4096 || g.QueryHeads<1 || g.QueryHeads>128 || g.KeyValueHeads<1 || g.KeyValueHeads>g.QueryHeads || g.QueryHeads%g.KeyValueHeads!=0) { return DenyAdmission("InvalidGeometryOrBudget"); }
+    if (g.HeadFeatures<2 || g.HeadFeatures>4096 || g.QueryHeads*g.HeadFeatures>4096 || g.FeedForward<1 || g.FeedForward>65536 || g.RotaryFeatures<2 || g.RotaryFeatures>g.HeadFeatures || g.RotaryFeatures%2!=0 || (g.RotaryLayout!="Interleaved" && g.RotaryLayout!="SplitHalf") || g.Epsilon!=g.Epsilon || !(g.Epsilon>=0.000000000001 && g.Epsilon<=1.0) || b.MaxElements<1) { return DenyAdmission("InvalidGeometryOrBudget"); }
+    if (b.MaxElements>1048576 || b.MaxWork<1 || b.MaxWork>1073741824 || b.MaxTileWork<1 || b.MaxTileWork>16777216 || b.MaxRawWeightBytes<1 || b.MaxRawWeightBytes>1073741824 || b.MaxHeaderBytes<2 || b.MaxHeaderBytes>1048576 || b.MaxTensors<1 || b.MaxTensors>4096 || b.MaxWindowBytes<1) { return DenyAdmission("InvalidGeometryOrBudget"); }
+    if (b.MaxWindowBytes>1048576 || file.Bytes<10 || !ValidDigest(file.PrefixSha256) || file.Tensors.Len()!=11) { return DenyAdmission("InvalidGeometryOrBudget"); }
+    const n=rows as int64; const p=pastRows as int64; const c=n+p; const h=g.Hidden as int64;
+    const d=g.HeadFeatures as int64; const q=g.QueryHeads as int64*d; const k=g.KeyValueHeads as int64*d;
+    const f=g.FeedForward as int64; const phases=n*(g.RotaryFeatures as int64/2);
+    // Conservatively reserve all intermediate activations, returned caches,
+    // caller activations and norm vectors; an additional room is passed to
+    // each independent operator (which counts its own input/output/temp).
+    const retained=2*h+2*d+7*n*h+3*n*q+3*n*k+2*p*k+2*c*k+3*n*f+c+2*phases;
+    const room=b.MaxElements-retained;
+    if (room<1 || room<3*n*f || room<2*n*h || room<2*n*q || room<2*n*k) { return DenyAdmission("ElementBudget"); }
+    // Conservative F32 upper bound on all required selected weight ranges.
+    const weightElements=2*h+2*h*q+2*h*k+2*d+3*h*f;
+    if (weightElements*4>b.MaxRawWeightBytes) { return DenyAdmission("RawWeightBudget"); }
+    const pairs=n*p+n*(n+1)/2;
+    const attentionWork=pairs*(g.QueryHeads as int64)*2*d;
+    const work=n*(2*h*q+2*h*k+3*h*f)+attentionWork;
+    if (work>b.MaxWork || attentionWork>b.MaxTileWork) { return DenyAdmission("WorkBudget"); }
+    if (input.Len() as int64!=n*h || priorKeys.Len() as int64!=p*k || priorValues.Len() as int64!=p*k ||
+        cosine.Len() as int64!=phases || sine.Len() as int64!=phases) { return DenyAdmission("InvalidInputExtent"); }
+    if (!ValidValues(input) || !ValidValues(priorKeys) || !ValidValues(priorValues)) { return DenyAdmission("InvalidInputValue"); }
+    for i in 0..cosine.Len() { if (!UnitPhase(cosine.Get(i),sine.Get(i))) { return DenyAdmission("InvalidPhase"); } }
+    var digestCount: int64=0;
+    for i in 0..11 {
+        const t=file.Tensors.Get(i);
+        if (t.Name.Len()<1 || t.Name.Len()>4096 || t.RangeSha256.Len()<1 || t.RangeSha256.Len()>65536) { return DenyAdmission("InvalidTensorSpec"); }
+        if ((i==0 || i==4 || i==5 || i==7) && t.RangeSha256.Len()!=1) { return DenyAdmission("InvalidNormDigestCount"); }
+        for j in 0..i { if (file.Tensors.Get(j).Name==t.Name) { return DenyAdmission("DuplicateTensorSpec"); } }
+        digestCount+=t.RangeSha256.Len() as int64;
+        if (digestCount>65536) { return DenyAdmission("DigestBudget"); }
+        for j in 0..t.RangeSha256.Len() { if (!ValidDigest(t.RangeSha256.Get(j))) { return DenyAdmission("InvalidRangeDigest"); } }
+    }
+    return new LayerAdmission { Ok:true, Code:"", Room:room };
+}
+fn RunAttentionPhase(input: List<float64>,file: VerifiedLayerFile,priorKeys: List<float64>,priorValues: List<float64>,
+    pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,g: GroupedTransformerBlock.GroupedBlockGeometry,b: VerifiedLayerBudget,room: int64) -> VerifiedLayerResult {
+    const q=g.QueryHeads as int64*(g.HeadFeatures as int64); const k=g.KeyValueHeads as int64*(g.HeadFeatures as int64);
+    const inputScale=ReadNorm(file,0,g.Hidden,b,room);
+    if (!inputScale.Ok) { return Failure("InputNormWeight:"+inputScale.Code); }
+    const norm=Tensor.RmsNorm(input,inputScale.Values,rows,g.Hidden,g.Epsilon,room);
+    if (!norm.Ok) { return Failure("InputNorm:"+norm.Code); }
+    const query=Project(file,1,norm.Values,rows,g.Hidden,q as int32,b,room);
+    if (!query.Ok) { return Failure("Query:"+query.Code); }
+    const key=Project(file,2,norm.Values,rows,g.Hidden,k as int32,b,room);
+    if (!key.Ok) { return Failure("Key:"+key.Code); }
+    const value=Project(file,3,norm.Values,rows,g.Hidden,k as int32,b,room);
+    if (!value.Ok) { return Failure("Value:"+value.Code); }
+    const queryScale=ReadNorm(file,4,g.HeadFeatures,b,room);
+    if (!queryScale.Ok) { return Failure("QueryNormWeight:"+queryScale.Code); }
+    const keyScale=ReadNorm(file,5,g.HeadFeatures,b,room);
+    if (!keyScale.Ok) { return Failure("KeyNormWeight:"+keyScale.Code); }
+    const queryRotated=NormalizeRotate(query.Values,queryScale.Values,cosine,sine,rows,g.QueryHeads,g);
+    if (!queryRotated.Ok) { return Failure("QueryHead:"+queryRotated.Code); }
+    const keyRotated=NormalizeRotate(key.Values,keyScale.Values,cosine,sine,rows,g.KeyValueHeads,g);
+    if (!keyRotated.Ok) { return Failure("KeyHead:"+keyRotated.Code); }
+    const keyCache: List<float64> = List.New(); const valueCache: List<float64> = List.New();
+    for i in 0..priorKeys.Len() { keyCache.Push(priorKeys.Get(i)); valueCache.Push(priorValues.Get(i)); }
+    for i in 0..keyRotated.Values.Len() { keyCache.Push(keyRotated.Values.Get(i)); valueCache.Push(value.Values.Get(i)); }
+    const attention=Attention.AttendCache(queryRotated.Values,keyCache,valueCache,rows,pastRows+rows,pastRows,
+        g.QueryHeads,g.KeyValueHeads,g.HeadFeatures,g.HeadFeatures,true,room,b.MaxTileWork);
+    if (!attention.Ok) { return Failure("Attention:"+attention.Code); }
+    const projected=Project(file,6,attention.Values,rows,q as int32,g.Hidden,b,room);
+    if (!projected.Ok) { return Failure("AttentionOutput:"+projected.Code); }
+    const residual1=Residual(input,projected.Values,rows,g.Hidden);
+    if (!residual1.Ok) { return Failure("AttentionResidual:"+residual1.Code); }
+    return new VerifiedLayerResult { Ok:true, Code:"", Rows:rows, Hidden:g.Hidden, CacheRows:pastRows+rows, Output:residual1.Values, KeyCache:keyCache, ValueCache:valueCache };
+}
+fn RunFeedForwardPhase(residual: List<float64>,file: VerifiedLayerFile,rows: int32,g: GroupedTransformerBlock.GroupedBlockGeometry,b: VerifiedLayerBudget,room: int64) -> Tensor.TensorResult {
+    const postScale=ReadNorm(file,7,g.Hidden,b,room);
+    if (!postScale.Ok) { return TensorFailure("PostNormWeight:"+postScale.Code); }
+    const norm2=Tensor.RmsNorm(residual,postScale.Values,rows,g.Hidden,g.Epsilon,room);
+    if (!norm2.Ok) { return TensorFailure("PostNorm:"+norm2.Code); }
+    const gate=Project(file,8,norm2.Values,rows,g.Hidden,g.FeedForward,b,room);
+    if (!gate.Ok) { return TensorFailure("Gate:"+gate.Code); }
+    const up=Project(file,9,norm2.Values,rows,g.Hidden,g.FeedForward,b,room);
+    if (!up.Ok) { return TensorFailure("Up:"+up.Code); }
+    const activated=SwiGluWide(gate.Values,up.Values,rows,g.FeedForward,room);
+    if (!activated.Ok) { return TensorFailure("SwiGlu:"+activated.Code); }
+    const down=Project(file,10,activated.Values,rows,g.FeedForward,g.Hidden,b,room);
+    if (!down.Ok) { return TensorFailure("Down:"+down.Code); }
+    const result=Residual(residual,down.Values,rows,g.Hidden);
+    if (!result.Ok) { return TensorFailure("FeedForwardResidual:"+result.Code); }
+    return result;
+}
+pub fn RunVerifiedGroupedLayer(input: List<float64>,file: VerifiedLayerFile,priorKeys: List<float64>,priorValues: List<float64>,
+    pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,g: GroupedTransformerBlock.GroupedBlockGeometry,b: VerifiedLayerBudget) -> VerifiedLayerResult {
+    const admission=AdmitLayer(input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,g,b);
+    if (!admission.Ok) { return Failure(admission.Code); }
+    const attention=RunAttentionPhase(input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,g,b,admission.Room);
+    if (!attention.Ok) { return Failure(attention.Code); }
+    const output=RunFeedForwardPhase(attention.Output,file,rows,g,b,admission.Room);
+    if (!output.Ok) { return Failure(output.Code); }
+    return new VerifiedLayerResult { Ok:true, Code:"", Rows:rows, Hidden:g.Hidden, CacheRows:pastRows+rows, Output:output.Values, KeyCache:attention.KeyCache, ValueCache:attention.ValueCache };
+}
+// Fixed official 12Hz 1.7B Base source-derived layer geometry/name admission.
+// Explicit phases/cache semantics still caller-owned; this alone does not
+// validate upstream model metadata, full model, tokenization or audio.
+pub fn RunQwen3TtsVerifiedLayer(role: string,index: int32,input: List<float64>,file: VerifiedLayerFile,
+    priorKeys: List<float64>,priorValues: List<float64>,pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,b: VerifiedLayerBudget) -> VerifiedLayerResult {
+    var hidden=2048; var feed=6144; var root=""; var positionLimit=32768;
+    if (role=="TalkerLayer" && index>=0 && index<28) {
+        root="talker.model.layers."+ToString(index)+".";
+    } else if (role=="CodePredictorLayer" && index>=0 && index<5) {
+        hidden=1024; feed=3072; positionLimit=65536;
+        root="talker.code_predictor.model.layers."+ToString(index)+".";
+    } else { return Failure("InvalidRoleOrIndex"); }
+    if (rows<1 || rows>positionLimit || pastRows<0 || pastRows>positionLimit-rows || file.Tensors.Len()!=11) { return Failure("InvalidProfileExtent"); }
+    const suffixes: List<string> = List.New();
+    suffixes.Push("input_layernorm.weight"); suffixes.Push("self_attn.q_proj.weight"); suffixes.Push("self_attn.k_proj.weight");
+    suffixes.Push("self_attn.v_proj.weight"); suffixes.Push("self_attn.q_norm.weight"); suffixes.Push("self_attn.k_norm.weight");
+    suffixes.Push("self_attn.o_proj.weight"); suffixes.Push("post_attention_layernorm.weight");
+    suffixes.Push("mlp.gate_proj.weight"); suffixes.Push("mlp.up_proj.weight"); suffixes.Push("mlp.down_proj.weight");
+    for i in 0..11 { if (file.Tensors.Get(i).Name!=root+suffixes.Get(i)) { return Failure("ProfileTensorName:"+ToString(i)); } }
+    const g=new GroupedTransformerBlock.GroupedBlockGeometry { Hidden:hidden, QueryHeads:16, KeyValueHeads:8, HeadFeatures:128,
+        FeedForward:feed,RotaryFeatures:128,RotaryLayout:"SplitHalf",Epsilon:0.000001 };
+    return RunVerifiedGroupedLayer(input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,g,b);
+}

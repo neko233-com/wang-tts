@@ -1,0 +1,70 @@
+import "../src/VerifiedGroupedLayer.wang" as Layer;
+import "../src/GroupedTransformerBlock.wang" as Block;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn One(a: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); return result; }
+fn Spec(name: string,digest: string) -> Layer.VerifiedLayerTensor {
+    const hashes: List<string> = List.New(); hashes.Push(digest);
+    return new Layer.VerifiedLayerTensor { Name:name, RangeSha256:hashes };
+}
+fn Fixture() -> Layer.VerifiedLayerFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    tensors.Push(Spec("inputNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("query","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("key","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("value","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("queryNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("keyNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("attentionOutput","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("gate","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("up","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("down","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    return new Layer.VerifiedLayerFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn Geometry() -> Block.GroupedBlockGeometry {
+    return new Block.GroupedBlockGeometry { Hidden:2, QueryHeads:1, KeyValueHeads:1, HeadFeatures:2,
+        FeedForward:2, RotaryFeatures:2, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+}
+fn Budget() -> Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:11, MaxWindowBytes:8, MaxElements:76,
+        MaxWork:36, MaxTileWork:8, MaxRawWeightBytes:144 };
+}
+fn Near(actual: float64,expected: float64) { Assert(Math.Abs(actual-expected)<0.00000001); }
+@Test
+fn ActualVerifiedElevenWeightGroupedLayer() {
+    const input=Pair(1.0,2.0); const pk=Pair(0.0,1.0); const pv=Pair(2.0,0.0);
+    const result=Layer.RunVerifiedGroupedLayer(input,Fixture(),pk,pv,1,One(1.0),One(0.0),1,Geometry(),Budget());
+    Assert(result.Ok); AssertEq(result.Output.Len(),2); AssertEq(result.CacheRows,2);
+    Near(result.Output.Get(0),2.6630466828371935); Near(result.Output.Get(1),3.7431536151767615);
+    AssertEq(result.KeyCache.Get(0),0.0); AssertEq(result.KeyCache.Get(1),1.0);
+    Near(result.KeyCache.Get(2),0.6324552158060206); Near(result.KeyCache.Get(3),1.2649104316120412);
+    AssertEq(result.ValueCache.Get(0),2.0); AssertEq(result.ValueCache.Get(1),0.0);
+    Near(result.ValueCache.Get(2),0.6324554055426074); Near(result.ValueCache.Get(3),1.2649108110852147);
+    AssertEq(input.Get(0),1.0); AssertEq(pk.Len(),2); AssertEq(pv.Get(0),2.0);
+}
+@Test
+fn LateDigestFailureAndWholeLayerPreflight() {
+    const file=Fixture(); const bad=file.Tensors.Get(10); bad.RangeSha256.Set(0,"0000000000000000000000000000000000000000000000000000000000000000");
+    const input=Pair(1.0,2.0); const pk=Pair(0.0,1.0); const pv=Pair(2.0,0.0);
+    const refused=Layer.RunVerifiedGroupedLayer(input,file,pk,pv,1,One(1.0),One(0.0),1,Geometry(),Budget());
+    Assert(!refused.Ok); AssertEq(refused.Code,"Down:WindowIdentityMismatch:0"); AssertEq(refused.Output.Len(),0);
+    AssertEq(refused.KeyCache.Len(),0); AssertEq(refused.ValueCache.Len(),0);
+    AssertEq(pk.Len(),2); AssertEq(pv.Get(0),2.0);
+    const small=Budget(); small.MaxWork=35;
+    AssertEq(Layer.RunVerifiedGroupedLayer(input,Fixture(),pk,pv,1,One(1.0),One(0.0),1,Geometry(),small).Code,"WorkBudget");
+    small.MaxWork=36; small.MaxRawWeightBytes=143;
+    AssertEq(Layer.RunVerifiedGroupedLayer(input,Fixture(),pk,pv,1,One(1.0),One(0.0),1,Geometry(),small).Code,"RawWeightBudget");
+    AssertEq(Layer.RunQwen3TtsVerifiedLayer("TalkerLayer",0,input,Fixture(),pk,pv,1,One(1.0),One(0.0),1,Budget()).Code,"ProfileTensorName:0");
+    AssertEq(Layer.RunQwen3TtsVerifiedLayer("CodePredictorLayer",5,input,Fixture(),pk,pv,1,One(1.0),One(0.0),1,Budget()).Code,"InvalidRoleOrIndex");
+}
+@Test
+fn Actual6144WideSwiGluAndElementCap() {
+    const gate: List<float64> = List.New(); const up: List<float64> = List.New();
+    for i in 0..6144 { if (i%2==0) { gate.Push(1.0); } else { gate.Push(-1.0); } up.Push(2.0); }
+    const result=Layer.SwiGluWide(gate,up,1,6144,18432);
+    Assert(result.Ok); AssertEq(result.Values.Len(),6144);
+    for i in 0..6144 { if (i%2==0) { Near(result.Values.Get(i),1.4621171572600098); } else { Near(result.Values.Get(i),-0.5378828427399902); } }
+    const low=Layer.SwiGluWide(gate,up,1,6144,18431);
+    Assert(!low.Ok); AssertEq(low.Code,"ElementBudget"); AssertEq(low.Values.Len(),0);
+}
