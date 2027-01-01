@@ -1,0 +1,326 @@
+name: Optional WBC dynamic string retirement phase diagnostic
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-wang-tts-direct-witness
+  cancel-in-progress: false
+jobs:
+  local-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Admit exact public workflow and create owned script staging
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/wang-tts
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          python3.12 -I -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["id"]==1520327417 and r["private"] is False and r["default_branch"]=="main"'
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-wbc-intern-cleanup-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$owned"
+          test ! -L "$owned"
+      - name: Stage exact worker segment 1
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-wbc-intern-cleanup-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test ! -e "$owned/worker.py"
+          cat > "$owned/worker.py" <<'WANG_WBC_INTERN_CLEANUP_WORKER_1'
+          import hashlib,json,zipfile,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tarfile,tempfile,time,urllib.parse,urllib.request
+          PRIOR="{\"format\":\"wang-tts-qwen-speech-tokenizer-indexed-full-witness/1\",\"status\":\"Failed\",\"stage\":\"complete-classified\",\"run_id\":\"53159358204\",\"attempt\":\"1\",\"workflow_sha\":\"db7334c0a212201a985d9591a6d41f0e94735505\",\"source_sha256\":\"f4166ac562aef4600b331d808803467173fa61d41f439cc3f52651657aaf4f72\",\"test_sha256\":\"7b2b57fe17a3dffdf9b8a20f5b8b03643163415d87e7afea1414e8a5bb4173cb\",\"negative_sha256\":\"3f3a4c84e8b967add80277a60d547adb3d452b5dde62533662a0c46c38a9e2e7\",\"toolchain\":\"official Wang 1.1.0 stock CWANG=0 Linux x64\",\"scope\":\"Optimized indexed full text tokenizer with prior authenticated official oracle and old factory phase receipt, same source/role/profile assets and fixture-only phase markers; one selected case each Source/WBC/native, strict and exact external construction negative, no wheel/official oracle/model checkpoint/audio/whole-model claim\",\"commands\":[{\"label\":\"version\",\"timeout_seconds\":15,\"exit\":0,\"stdout_bytes\":11,\"stdout_sha256\":\"518c215b4ffc6b7abe7422ab5c1eb6df591d77e89e980d59807a7af9d8cf4b1f\",\"stderr_bytes\":0,\"stderr_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"elapsed_ms\":2,\"stdout_excerpt\":\"wang 1.1.0\\n\",\"stderr_excerpt\":\"\"},{\"label\":\"strict-check\",\"timeout_seconds\":45,\"exit\":0,\"stdout_bytes\":83,\"stdout_sha256\":\"7d4e6fd2cbde9d9f584a19c1dbaeba0705808966cf888164ad7aaf886cd9d600\",\"stderr_bytes\":0,\"stderr_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"elapsed_ms\":40,\"stdout_excerpt\":\"ok: 10 module(s), 267 function(s), 42 struct(s)\\nownership: ok (single-owner model)\\n\",\"stderr_excerpt\":\"\"},{\"label\":\"private-construction-refusal\",\"timeout_seconds\":45,\"exit\":1,\"stdout_bytes\":0,\"stdout_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"stderr_bytes\":334,\"stderr_sha256\":\"fbfff5ca86e3dab6ee9445fccb15b5036227dd404385bf01461fd795acfe7bfc\",\"elapsed_ms\":17,\"stdout_excerpt\":\"\",\"stderr_excerpt\":\"{\\\"code\\\":\\\"E_PRIVATE_FIELD_SCOPE\\\",\\\"column\\\":12,\\\"end_column\\\":43,\\\"end_line\\\":4,\\\"file\\\":\\\"<owned>/project/tests/fixtures/QwenSpeechTokenizerForgedTable.wang\\\",\\\"line\\\":4,\\\"message\\\":\\\"private-bearing class construction requires a function in its declaring module\\\",\\\"notes\\\":[],\\\"severity\\\":\\\"error\\\"}\\n\"},{\"label\":\"Source\",\"timeout_seconds\":240,\"exit\":0,\"stdout_bytes\":1073,\"stdout_sha256\":\"24caa1b6abc6c59f0a79a2b533b3bf77355f0e736a49e179b69f0383dba0eefb\",\"stderr_bytes\":0,\"stderr_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"elapsed_ms\":93155,\"stdout_excerpt\":\"{\\n  \\\"counts\\\": {\\n    \\\"failed\\\": 0,\\n    \\\"files\\\": 1,\\n    \\\"passed\\\": 1,\\n    \\\"skipped\\\": 0,\\n    \\\"total\\\": 1,\\n    \\\"unsupported\\\": 0\\n  },\\n  \\\"diagnostics\\\": [],\\n  \\\"exact\\\": false,\\n  \\\"files\\\": [\\n    {\\n      \\\"cases\\\": [\\n        {\\n          \\\"diagnostics\\\": [],\\n          \\\"elapsed_ms\\\": 93116,\\n          \\\"module\\\": 0,\\n          \\\"name\\\": \\\"QwenSpeechTokenizerOfficialSelectedIds\\\",\\n          \\\"output\\\": \\\"\\\",\\n          \\\"platform\\\": null,\\n          \\\"skip_reason\\\": null,\\n          \\\"status\\\": \\\"pass\\\"\\n        }\\n      ],\\n      \\\"counts\\\": {\\n        \\\"failed\\\": 0,\\n        \\\"passed\\\": 1,\\n        \\\"skipped\\\": 0,\\n        \\\"total\\\": 1,\\n        \\\"unsupported\\\": 0\\n      },\\n      \\\"diagnostics\\\": [],\\n      \\\"excluded\\\": [],\\n      \\\"file\\\": \\\"QwenSpeechTokenizerOfficial.test.wang\\\",\\n      \\\"group\\\": \\\"QwenSpeechTokenizerOfficial\\\",\\n      \\\"status\\\": \\\"pass\\\"\\n    }\\n  ],\\n  \\\"filter\\\": null,\\n  \\\"format\\\": \\\"wang-tests-result/1\\\",\\n  \\\"group\\\": null,\\n  \\\"host\\\": \\\"linux\\\",\\n  \\\"ok\\\": true,\\n  \\\"root\\\": \\\"<owned>/project/tests/fixtures/QwenSpeechTokenizerOfficial.test.wang\\\",\\n  \\\"scope\\\": \\\"executed-vm-tests\\\"\\n}\\n\",\"stderr_excerpt\":\"\"},{\"label\":\"WBC\",\"timeout_seconds\":240,\"exit\":1,\"stdout_bytes\":1453,\"stdout_sha256\":\"c9ff4b370c6663487f4302e00aa94eabb54df78a45c9623c409267d6789065bc\",\"stderr_bytes\":0,\"stderr_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"elapsed_ms\":180167,\"stdout_excerpt\":\"{\\n  \\\"counts\\\": {\\n    \\\"failed\\\": 1,\\n    \\\"files\\\": 1,\\n    \\\"passed\\\": 0,\\n    \\\"skipped\\\": 0,\\n    \\\"total\\\": 1,\\n    \\\"unsupported\\\": 0\\n  },\\n  \\\"diagnostics\\\": [],\\n  \\\"exact\\\": false,\\n  \\\"files\\\": [\\n    {\\n      \\\"cases\\\": [\\n        {\\n          \\\"diagnostics\\\": [\\n            {\\n              \\\"code\\\": \\\"E_WBC_TEST_CAPTURE\\\",\\n              \\\"column\\\": null,\\n              \\\"end_column\\\": null,\\n              \\\"end_line\\\": null,\\n              \\\"file\\\": null,\\n              \\\"line\\\": null,\\n              \\\"message\\\": \\\"test execution timed out\\\",\\n              \\\"notes\\\": [],\\n              \\\"severity\\\": \\\"error\\\",\\n              \\\"span\\\": null\\n            }\\n          ],\\n          \\\"elapsed_ms\\\": 180089,\\n          \\\"module\\\": 0,\\n          \\\"name\\\": \\\"QwenSpeechTokenizerOfficialSelectedIds\\\",\\n          \\\"output\\\": \\\"\\\",\\n          \\\"platform\\\": null,\\n          \\\"skip_reason\\\": null,\\n          \\\"status\\\": \\\"fail\\\"\\n        }\\n      ],\\n      \\\"counts\\\": {\\n        \\\"failed\\\": 1,\\n        \\\"passed\\\": 0,\\n        \\\"skipped\\\": 0,\\n        \\\"total\\\": 1,\\n        \\\"unsupported\\\": 0\\n      },\\n      \\\"diagnostics\\\": [],\\n      \\\"excluded\\\": [],\\n      \\\"file\\\": \\\"QwenSpeechTokenizerOfficial.test.wang\\\",\\n      \\\"group\\\": \\\"QwenSpeechTokenizerOfficial\\\",\\n      \\\"status\\\": \\\"fail\\\"\\n    }\\n  ],\\n  \\\"filter\\\": null,\\n  \\\"format\\\": \\\"wang-tests-result/1\\\",\\n  \\\"group\\\": null,\\n  \\\"host\\\": \\\"linux\\\",\\n  \\\"ok\\\": false,\\n  \\\"root\\\": \\\"<owned>/project/tests/fixtures/QwenSpeechTokenizerOfficial.test.wang\\\",\\n  \\\"scope\\\": \\\"executed-wbc-tests\\\"\\n}\\n\",\"stderr_excerpt\":\"\"},{\"label\":\"Native\",\"timeout_seconds\":240,\"exit\":0,\"stdout_bytes\":233,\"stdout_sha256\":\"50d07ac09cd9b9b0aaf79c3e59ad056eb2cee696a836cf179b66011e411bcdc3\",\"stderr_bytes\":0,\"stderr_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"elapsed_ms\":1409,\"stdout_excerpt\":\"== <owned>/project/tests/fixtures/QwenSpeechTokenizerOfficial.test.wang ==\\ntest QwenSpeechTokenizerOfficialSelectedIds ... ok\\nnative: 1 passed, 0 failed, 0 unsupported, 1 file(s)\\n\",\"stderr_excerpt\":\"\"}],\"modes\":{\"Source\":{\"scope\":\"executed-vm-tests\",\"counts\":{\"failed\":0,\"files\":1,\"passed\":1,\"skipped\":0,\"total\":1,\"unsupported\":0},\"cases\":[\"QwenSpeechTokenizerOfficialSelectedIds\"]},\"Native\":{\"passed\":1,\"failed\":0,\"unsupported\":0,\"files\":1,\"cases\":[\"QwenSpeechTokenizerOfficialSelectedIds\"]}},\"cleanup\":true,\"peak_observed_logical_scratch\":159436744,\"prior_oracle\":{\"run_id\":\"53153309136\",\"workflow_sha\":\"b0a3c60bf131cc88d2561934273f97b20522fa89\",\"receipt_sha256\":\"57ef422c4ebb401cca31d74c71a1c319027c01ad9c234fbabd94f8afcef521eb\",\"official_oracle_stdout_sha256\":\"a2c25393785e26752f7b3fddf43f9276659fb07c6baa4f2d26e4c52b6e6b3268\",\"selected_cases\":5,\"added_mapping\":33,\"prior_full_run_status\":\"FailedAtWangStrict\",\"oracle_status\":\"Passed\",\"reexecuted\":false},\"prior_stock\":{\"run_id\":\"53154198399\",\"workflow_sha\":\"8ddf4ba9ee90793c79320a3673476d75cd1d6628\",\"receipt_sha256\":\"2a8aa08071e3d1d87ce5afe180d4e968ef6857bb91a070f0fa94cff783a17364\",\"strict\":\"Passed\",\"private_constructor\":\"RefusedExact\",\"Source\":\"Deadline\",\"elapsed_ms\":240047,\"reexecuted\":false},\"prior_indexed_small\":{\"run_id\":\"53157735152\",\"receipt_sha256\":\"29e0166c31e5f43ac1f33c2f3491b531cc2e370ebca6d360f4acfa9ba8655079\",\"source\":4,\"wbc\":4,\"native\":4,\"sealing_refused\":true,\"reexecuted\":false},\"prior_old_factory\":{\"run_id\":\"53156703460\",\"receipt_sha256\":\"ed5b8526d73d6511ab98567b903390d33b2be6329ae1ff76d20286e20d345abf\",\"native_passed\":true,\"native_factory_ms\":11370,\"native_encode_ms\":6,\"wbc_observed_nonzero\":true,\"wbc_last_phase\":\"05-factory-start\",\"reexecuted\":false},\"public\":{\"retained-QwenNfc9.wang\":{\"bytes\":2110,\"sha256\":\"fdcaaab36f80b0f9115feaaffbbd66026aa821c0d5087eeca48316576cd345ac\"},\"retained-QwenRegexSplit.wang\":{\"bytes\":11288,\"sha256\":\"a9784500eb9fa610a2e802ed4772dd214806fa66d59211e5cae0d402e301823a\"},\"retained-IndexedByteBpe.wang\":{\"bytes\":16585,\"sha256\":\"b104111a40d9605ba7f7eddffb3fd6a6f8397ca1fe18d6b6364eb2ca34c3d505\"},\"retained-CanonicalCompactTable.wang\":{\"bytes\":7413,\"sha256\":\"844fb77be8577dfe930c63800150a82ed3b858d638e53c3c810cfeabf5bb1583\"},\"retained-CanonicalNfc.wang\":{\"bytes\":7851,\"sha256\":\"270c634a61b14eccbf9590fe9e7049ec56d5a70564cea5ded0873c89b8c29eee\"},\"retained-QwenUnicode9Canonical.tsv\":{\"bytes\":62120,\"sha256\":\"87661202a30a48da897467941ba5f3fab58ee8a9efc4af8189c2681fdcda8d31\"},\"retained-QwenOnig16RegexClasses.tsv\":{\"bytes\":40212,\"sha256\":\"e3272281b4721468618915e9dda03168bc88e9d8e44e87edbc78ac0589c0b54f\"},\"official-vocab.json\":{\"bytes\":2776833,\"sha256\":\"ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910\"},\"official-merges.txt\":{\"bytes\":1671839,\"sha256\":\"599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3\"},\"official-tokenizer_config.json\":{\"bytes\":7344,\"sha256\":\"dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670\"}},\"model_metadata\":{\"revision\":\"5d83992436eae1d760afd27aff78a71d676296fc\",\"license_metadata\":\"apache-2.0\",\"weights_acquired\":false,\"asset_count\":3,\"oracle_wheels_acquired\":false},\"release\":{\"source\":\"76c103d5d01efbaba60bd3506e4306779b919fa8\",\"archive_sha256\":\"9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888\",\"archive_bytes\":38791382,\"receipt_sha256\":\"5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b\",\"binary_sha256\":\"63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc\",\"binary_bytes\":110468080},\"private_construction_refused\":{\"exit\":1,\"diagnostic\":\"E_PRIVATE_FIELD_SCOPE\",\"count\":1,\"actual_jsonl\":true},\"diagnostic_modes\":{\"Source\":{\"status\":\"Passed\",\"exit\":0,\"result\":{\"scope\":\"executed-vm-tests\",\"counts\":{\"failed\":0,\"files\":1,\"passed\":1,\"skipped\":0,\"total\":1,\"unsupported\":0},\"cases\":[\"QwenSpeechTokenizerOfficialSelectedIds\"]},\"timing\":{\"markers\":[{\"phase\":\"01-read-start\",\"wall_offset_ms\":33},{\"phase\":\"02-read-end\",\"wall_offset_ms\":77},{\"phase\":\"03-config-refusal-start\",\"wall_offset_ms\":79},{\"phase\":\"04-config-refusal-end\",\"wall_offset_ms\":87},{\"phase\":\"05-factory-start\",\"wall_offset_ms\":88},{\"phase\":\"06-factory-return\",\"wall_offset_ms\":92888},{\"phase\":\"07-encode-start\",\"wall_offset_ms\":92890},{\"phase\":\"08-encode-end\",\"wall_offset_ms\":93121},{\"phase\":\"09-controls-end\",\"wall_offset_ms\":93138}],\"complete\":true,\"wall_mtime_offsets_valid\":true,\"scope\":\"owned marker timestamps, not CPU or exact kernel profile\"}},\"WBC\":{\"status\":\"ObservedNonzero\",\"exit\":1,\"timing\":{\"markers\":[{\"phase\":\"01-read-start\",\"wall_offset_ms\":148},{\"phase\":\"02-read-end\",\"wall_offset_ms\":203},{\"phase\":\"03-config-refusal-start\",\"wall_offset_ms\":204},{\"phase\":\"04-config-refusal-end\",\"wall_offset_ms\":213},{\"phase\":\"05-factory-start\",\"wall_offset_ms\":214},{\"phase\":\"06-factory-return\",\"wall_offset_ms\":43982},{\"phase\":\"07-encode-start\",\"wall_offset_ms\":43984},{\"phase\":\"08-encode-end\",\"wall_offset_ms\":44114},{\"phase\":\"09-controls-end\",\"wall_offset_ms\":44124}],\"complete\":true,\"wall_mtime_offsets_valid\":true,\"scope\":\"owned marker timestamps, not CPU or exact kernel profile\"}},\"Native\":{\"status\":\"Passed\",\"exit\":0,\"result\":{\"passed\":1,\"failed\":0,\"unsupported\":0,\"files\":1,\"cases\":[\"QwenSpeechTokenizerOfficialSelectedIds\"]},\"timing\":{\"markers\":[{\"phase\":\"01-read-start\",\"wall_offset_ms\":136},{\"phase\":\"02-read-end\",\"wall_offset_ms\":159},{\"phase\":\"03-config-refusal-start\",\"wall_offset_ms\":159},{\"phase\":\"04-config-refusal-end\",\"wall_offset_ms\":160},{\"phase\":\"05-factory-start\",\"wall_offset_ms\":160},{\"phase\":\"06-factory-return\",\"wall_offset_ms\":1386},{\"phase\":\"07-encode-start\",\"wall_offset_ms\":1387},{\"phase\":\"08-encode-end\",\"wall_offset_ms\":1389},{\"phase\":\"09-controls-end\",\"wall_offset_ms\":1390}],\"complete\":true,\"wall_mtime_offsets_valid\":true,\"scope\":\"owned marker timestamps, not CPU or exact kernel profile\"}}}}"
+          PRIOR_SHA="1ecf7ec38705f6d1cc269ca0e947e511b28810f3f93c93f498a8efddb22af291"
+          WANG_WBC_INTERN_CLEANUP_WORKER_1
+      - name: Stage exact worker segment 2
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-wbc-intern-cleanup-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_WBC_INTERN_CLEANUP_WORKER_2'
+          CASES=[["128-repeat",128,16,1072,"b4c10893b234734c7d74ef3fb734591860dcdbfaeed1e00d64bc60f53ccbc8d0","fn MarkPhase(name: string) {\n    const written=Sys.FsWriteTextNewAtomic(\"timing/\"+name,\"1\");\n    Assert(Json.AsBool(Json.Get(written,\"ok\")));\n}\n@Test\nfn DynamicStringInternCleanup() {\n    MarkPhase(\"01-body-start\");\n    var total:int64=0;\n    for i in 0..128 {\n        const text=\"intern:\"+ToString(i%16);\n        total+=text.Len() as int64;\n    }\n    AssertEq(total,1072 as int64);\n    MarkPhase(\"02-body-end\");\n}\n"],["128-unique",128,128,1170,"3a476fc26a246da329641843b2cb813ff19e7340c5e56bc8535228fa32be5239","fn MarkPhase(name: string) {\n    const written=Sys.FsWriteTextNewAtomic(\"timing/\"+name,\"1\");\n    Assert(Json.AsBool(Json.Get(written,\"ok\")));\n}\n@Test\nfn DynamicStringInternCleanup() {\n    MarkPhase(\"01-body-start\");\n    var total:int64=0;\n    for i in 0..128 {\n        const text=\"intern:\"+ToString(i%128);\n        total+=text.Len() as int64;\n    }\n    AssertEq(total,1170 as int64);\n    MarkPhase(\"02-body-end\");\n}\n"],["512-repeat",512,16,4288,"2eb4edfd076e66be15f164510b9b862b5c0840c21d445e67c290078c61046c4d","fn MarkPhase(name: string) {\n    const written=Sys.FsWriteTextNewAtomic(\"timing/\"+name,\"1\");\n    Assert(Json.AsBool(Json.Get(written,\"ok\")));\n}\n@Test\nfn DynamicStringInternCleanup() {\n    MarkPhase(\"01-body-start\");\n    var total:int64=0;\n    for i in 0..512 {\n        const text=\"intern:\"+ToString(i%16);\n        total+=text.Len() as int64;\n    }\n    AssertEq(total,4288 as int64);\n    MarkPhase(\"02-body-end\");\n}\n"],["512-unique",512,512,5010,"11c0cfbe942e7c83096bc9481e6e57d5afd68e2bcafd48d2643d552f7651d00d","fn MarkPhase(name: string) {\n    const written=Sys.FsWriteTextNewAtomic(\"timing/\"+name,\"1\");\n    Assert(Json.AsBool(Json.Get(written,\"ok\")));\n}\n@Test\nfn DynamicStringInternCleanup() {\n    MarkPhase(\"01-body-start\");\n    var total:int64=0;\n    for i in 0..512 {\n        const text=\"intern:\"+ToString(i%512);\n        total+=text.Len() as int64;\n    }\n    AssertEq(total,5010 as int64);\n    MarkPhase(\"02-body-end\");\n}\n"],["2048-repeat",2048,16,17152,"f5aa4bf4e51ba1722fe82d18efa6fa2498207dbb9d697b78244ca5f5bf8b1c69","fn MarkPhase(name: string) {\n    const written=Sys.FsWriteTextNewAtomic(\"timing/\"+name,\"1\");\n    Assert(Json.AsBool(Json.Get(written,\"ok\")));\n}\n@Test\nfn DynamicStringInternCleanup() {\n    MarkPhase(\"01-body-start\");\n    var total:int64=0;\n    for i in 0..2048 {\n        const text=\"intern:\"+ToString(i%16);\n        total+=text.Len() as int64;\n    }\n    AssertEq(total,17152 as int64);\n    MarkPhase(\"02-body-end\");\n}\n"],["2048-unique",2048,2048,21418,"e716aab0154e9da734d3c12e8650b92e8f921ad50d27cfbe3b3959271c1b390c","fn MarkPhase(name: string) {\n    const written=Sys.FsWriteTextNewAtomic(\"timing/\"+name,\"1\");\n    Assert(Json.AsBool(Json.Get(written,\"ok\")));\n}\n@Test\nfn DynamicStringInternCleanup() {\n    MarkPhase(\"01-body-start\");\n    var total:int64=0;\n    for i in 0..2048 {\n        const text=\"intern:\"+ToString(i%2048);\n        total+=text.Len() as int64;\n    }\n    AssertEq(total,21418 as int64);\n    MarkPhase(\"02-body-end\");\n}\n"]]
+          RELEASE="https://github.com/neko233-com/wang-lang/releases/download/v1.1.0/"
+          ARCHIVE="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          ARCHIVE_BYTES=38791382
+          ARCHIVE_SHA="9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"
+          ARCHIVE_TERMINAL="/github-production-release-asset/1485867597/ca795d37-1043-40b7-9e35-e00923f9d99c"
+          PACKAGE_RECEIPT="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          PACKAGE_RECEIPT_SHA="5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b"
+          PACKAGE_RECEIPT_TERMINAL="/github-production-release-asset/1485867597/ecf4b26d-ae16-453c-ac6b-eaad1aa48b28"
+          BINARY_SHA="63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"
+          BINARY_BYTES=110468080
+          GIB=1024**3
+          DISK_CAP=512*1024**2
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/wang-tts" and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-wbc-dynamic-string-cleanup-diagnostic.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-wbc-intern-cleanup-",dir=runner_temp))
+          project=root/"project";project.mkdir()
+          receipt={"format":"wang-wbc-dynamic-string-cleanup-diagnostic/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"toolchain":"official Wang 1.1.0 stock CWANG=0 Linux x64","scope":"Six tiny WBC-only dynamic string loops, repeat16 versus unique at128/512/2048. Body marker/command-return timings, no exact cleanup CPU, Source/native or real tokenizer assets/model rerun.","commands":[],"cases":{},"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","CWANG":"0","XDG_CACHE_HOME":str(root/"cache"),"XDG_CONFIG_HOME":str(root/"config")}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000),"stdout_excerpt":bytes(buf[0][:4096]).decode("utf-8","replace").replace(str(root),"<owned>"),"stderr_excerpt":bytes(buf[1][:4096]).decode("utf-8","replace").replace(str(root),"<owned>")})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,path):self.path=path;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1;u=urllib.parse.urlsplit(newurl)
+                  need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="github.com" and u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.path==self.path and not u.username and not u.password and u.port in (None,443),"release-redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(name,n,digest,terminal):
+              receipt["stage"]="acquire-"+name
+              redirect=Redirect(terminal);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              dest=root/name;h=hashlib.sha256();total=0;deadline=time.monotonic()+90
+              with opener.open(urllib.request.Request(RELEASE+name,headers={"User-Agent":"wang-tts-stock-nfc-witness/1","Accept-Encoding":"identity"}),timeout=20) as r,dest.open("xb") as f:
+                  u=urllib.parse.urlsplit(r.url);need(r.status==200 and redirect.count==1 and u.hostname=="release-assets.githubusercontent.com" and u.path==terminal and r.headers.get("Content-Length")==str(n),"release-terminal")
+                  while True:
+                      need(time.monotonic()<deadline,"release-deadline")
+                      data=r.read(min(1024*1024,n-total+1))
+                      if not data:break
+                      total+=len(data);need(total<=n,"release-extent");h.update(data);f.write(data)
+              need(total==n and h.hexdigest()==digest,"release-integrity");disk()
+              return dest
+          def extract_wang(archive):
+              dest=root/"wang";selected=0;expanded=0
+              with tarfile.open(archive,"r:gz") as tar:
+                  for entry in tar:
+                      p=pathlib.PurePosixPath(entry.name)
+                      need(not p.is_absolute() and ".." not in p.parts and (entry.isfile() or entry.isdir()),"archive-member")
+                      if entry.isfile():expanded+=entry.size;need(expanded<=256*1024**2,"archive-expanded-cap")
+                      if p.name=="wang" and entry.isfile():
+                          selected+=1;need(selected==1 and entry.size==BINARY_BYTES,"binary-extent")
+                          h=hashlib.sha256();total=0
+                          with tar.extractfile(entry) as stream,dest.open("xb") as out:
+                              while True:
+                                  data=stream.read(1024*1024)
+                                  if not data:break
+                                  total+=len(data);need(total<=BINARY_BYTES,"binary-extent");h.update(data);out.write(data)
+                          need(total==BINARY_BYTES and h.hexdigest()==BINARY_SHA,"binary-integrity")
+              need(selected==1,"binary-identity")
+              with dest.open("rb") as f:header=f.read(20)
+              need(header[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",header,18)[0]==62,"binary-architecture")
+              dest.chmod(0o700);disk();return dest
+          def machine_result(raw,mode,names):
+              def unique_pairs(pairs):
+                  value={}
+                  for key,item in pairs:
+                      need(key not in value,"machine-duplicate-key")
+                      value[key]=item
+                  return value
+              def invalid_constant(value):
+                  need(False,"machine-json-constant")
+              d=json.loads(raw.decode("utf8",errors="strict"),object_pairs_hook=unique_pairs,parse_constant=invalid_constant)
+              need(type(d) is dict and d.get("format")=="wang-tests-result/1" and d.get("ok") is True and d.get("scope")==("executed-vm-tests" if mode=="Source" else "executed-wbc-tests") and d.get("diagnostics")==[],"machine-mode")
+              counts=d.get("counts")
+              expected={"files":1,"passed":len(names),"failed":0,"skipped":0,"unsupported":0,"total":len(names)}
+              need(type(counts) is dict and counts==expected and all(type(v) is int for v in counts.values()),"machine-counts")
+              files=d.get("files")
+              need(type(files) is list and len(files)==1 and type(files[0]) is dict,"machine-files")
+              file=files[0];file_counts=file.get("counts")
+              need(file.get("status")=="pass" and file.get("diagnostics")==[] and file.get("excluded")==[] and type(file_counts) is dict and file_counts=={k:v for k,v in expected.items() if k!="files"} and all(type(v) is int for v in file_counts.values()),"machine-file")
+              rows=file.get("cases")
+              need(type(rows) is list and len(rows)==len(names) and all(type(r) is dict and type(r.get("name")) is str and r.get("status")=="pass" and r.get("diagnostics")==[] and r.get("output")=="" and r.get("skip_reason") is None for r in rows) and {r["name"] for r in rows}==names,"machine-cases")
+              return {"scope":d["scope"],"counts":counts,"cases":sorted(r["name"] for r in rows)}
+          MARKS=("01-read-start","02-read-end","03-config-refusal-start","04-config-refusal-end","05-factory-start","06-factory-return","07-encode-start","08-encode-end","09-controls-end")
+          def markers(directory,started,finished):
+              expected=("01-body-start","02-body-end")
+              rows=[]
+              files=list(directory.iterdir());names={p.name for p in files}
+              need(names.issubset(set(expected)) and not (expected[1] in names and expected[0] not in names),"marker-shape")
+              for name in expected:
+                  path=directory/name
+                  if name not in names:break
+                  st=path.lstat();need(stat.S_ISREG(st.st_mode) and not path.is_symlink() and st.st_size==1 and path.read_bytes()==b"1","marker-file")
+                  need(started<=st.st_mtime_ns<=finished,"marker-wall-range")
+                  rows.append({"phase":name,"wall_offset_ms":(st.st_mtime_ns-started)//1000000})
+              need(len(rows)<2 or rows[0]["wall_offset_ms"]<=rows[1]["wall_offset_ms"],"marker-order")
+              result={"markers":rows,"complete":len(rows)==2,"wall_mtime_offsets_valid":True,"scope":"owned wall markers and child command return; no exact CPU/retirement measurement"}
+              if len(rows)==2:
+                  result["body_wall_ms"]=rows[1]["wall_offset_ms"]-rows[0]["wall_offset_ms"]
+                  result["post_body_to_command_return_ms"]=(finished-started)//1000000-rows[1]["wall_offset_ms"]
+              return result
+          try:
+              need(shutil.disk_usage(root).free>=2*GIB,"free-scratch")
+              need(sha(PRIOR.encode())==PRIOR_SHA,"prior-identity")
+          WANG_WBC_INTERN_CLEANUP_WORKER_2
+      - name: Stage exact worker segment 3
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-wbc-intern-cleanup-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_WBC_INTERN_CLEANUP_WORKER_3'
+              prior=json.loads(PRIOR)
+              need(prior["format"]=="wang-tts-qwen-speech-tokenizer-indexed-full-witness/1" and prior["run_id"]=="53159358204" and prior["workflow_sha"]=="db7334c0a212201a985d9591a6d41f0e94735505" and prior["status"]=="Failed" and prior["stage"]=="complete-classified" and prior["cleanup"] is True,"prior-scope")
+              wbc=prior["diagnostic_modes"]["WBC"];need(wbc["status"]=="ObservedNonzero" and wbc["timing"]["complete"] is True and wbc["timing"]["markers"][-1]["wall_offset_ms"]==44124 and prior["diagnostic_modes"]["Source"]["status"]=="Passed" and prior["diagnostic_modes"]["Native"]["status"]=="Passed","prior-post-body")
+              receipt["prior"]={"run_id":prior["run_id"],"sha256":PRIOR_SHA,"all_body_markers_ms":44124,"wbc_timeout_ms":180089,"reexecuted":False}
+              (project/"tests").mkdir()
+              need(len(CASES)==6 and {x[0] for x in CASES}=={str(n)+"-"+kind for n in (128,512,2048) for kind in ("repeat","unique")},"case-set")
+              meta=acquire(PACKAGE_RECEIPT,2380,PACKAGE_RECEIPT_SHA,PACKAGE_RECEIPT_TERMINAL)
+              package=json.loads(meta.read_bytes())
+              need(package["version"]=="1.1.0" and package["cwang"]=="0" and package["target"]=="x86_64-unknown-linux-musl" and package["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and package["archive"]["bytes"]==ARCHIVE_BYTES and package["archive"]["sha256"]==ARCHIVE_SHA and package["payload"]["wang"]["bytes"]==BINARY_BYTES and package["payload"]["wang"]["sha256"]==BINARY_SHA,"official-release-receipt")
+              receipt["release"]={"source":package["source_commit"],"archive_sha256":ARCHIVE_SHA,"archive_bytes":ARCHIVE_BYTES,"receipt_sha256":PACKAGE_RECEIPT_SHA,"binary_sha256":BINARY_SHA,"binary_bytes":BINARY_BYTES}
+              archive=acquire(ARCHIVE,ARCHIVE_BYTES,ARCHIVE_SHA,ARCHIVE_TERMINAL)
+              wang=extract_wang(archive)
+              version,_=run("version",[wang,"--version"],15)
+              need(version==b"wang 1.1.0\n" and receipt["commands"][-1]["stderr_bytes"]==0,"stock-version")
+              for label,n,mod,chars,digest,text in CASES:
+                  need(n in (128,512,2048) and mod==(n if label.endswith("-unique") else 16) and chars==sum(len("intern:"+str(i%mod)) for i in range(n)) and sha(text.encode())==digest,"fixture-identity")
+                  test=project/"tests"/("Cleanup"+label.replace("-","")+".test.wang");test.write_bytes(text.encode())
+                  directory=project/"timing";need(not directory.exists() and not directory.is_symlink(),"timing-absence");directory.mkdir()
+                  started=time.time_ns();outcome={}
+                  try:
+                      raw,status=run(label,[wang,"test",test,"--strict","-j","1","--wbc","--wbc-timeout-ms","15000","--result-json"],25,accept_nonzero=True)
+                  except Refusal as e:
+                      if str(e)!="child-deadline":raise
+                      outcome={"status":"Deadline","timeout_seconds":25}
+                  else:
+                      if status==0:
+                          try:
+                              need(receipt["commands"][-1]["stderr_bytes"]==0,"case-stderr")
+                              result=machine_result(raw,"WBC",{"DynamicStringInternCleanup"})
+                              outcome={"status":"Passed","exit":status,"result":result}
+                          except (Refusal,UnicodeError,ValueError,KeyError,TypeError) as e:
+                              outcome={"status":"UnclassifiedReceipt","exit":status,"reason":str(e) if isinstance(e,Refusal) else type(e).__name__}
+                      else:outcome={"status":"ObservedNonzero" if status==1 else "ObservedAbnormalExit","exit":status}
+                  finished=time.time_ns();outcome["timing"]=markers(directory,started,finished)
+                  outcome.update({"iterations":n,"distinct_input":mod,"source_sha256":digest,"expected_chars":chars})
+                  if outcome["status"]=="Passed" and not outcome["timing"]["complete"]:outcome["status"]="PassedWithoutCompleteMarkers"
+                  retained=root/("timing-"+label);need(not retained.exists() and not retained.is_symlink(),"timing-retention-absence");directory.rename(retained)
+                  receipt["cases"][label]=outcome
+              receipt["status"]="Passed" if len(receipt["cases"])==6 and all(row["status"]=="Passed" for row in receipt["cases"].values()) else "Failed";receipt["stage"]="complete-classified"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["status"]="Failed";receipt["stage"]="cleanup"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("WBC dynamic string cleanup diagnostic",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Passed" and receipt["cleanup"] else 1)
+          WANG_WBC_INTERN_CLEANUP_WORKER_3
+      - name: Verify exact worker and run six isolated tiny WBC-only cases
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-wbc-intern-cleanup-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          printf '%s  %s\n' '552dd44565fa3d9a367300938bc9b0bbb71f4127337e2ac8dfaf84b00553d63e' "$owned/worker.py" | sha256sum -c -
+          python3.12 -I "$owned/worker.py"
+      - name: Retain only bounded redacted JSON evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-wbc-dynamic-string-cleanup-diagnostic
+          path: ${{ runner.temp }}/wang-wbc-dynamic-string-cleanup-diagnostic.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retire only owned worker staging
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-wbc-intern-cleanup-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if test -d "$owned" && test ! -L "$owned"; then
+            rm -f -- "$owned/worker.py"
+            rmdir -- "$owned"
+          fi
