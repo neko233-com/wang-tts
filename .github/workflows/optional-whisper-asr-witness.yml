@@ -1,0 +1,324 @@
+name: Optional developer Whisper ASR witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-whisper-asr-witness
+  cancel-in-progress: false
+jobs:
+  witness:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: One bounded synthetic local ASR measurement
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          function Need([bool]$ok,[string]$code){if(!$ok){throw [InvalidOperationException]::new($code)}}
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          Need ($env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_REPOSITORY -ceq 'neko233-com/wang-tts' -and $env:GITHUB_REF -ceq 'refs/heads/main' -and $event.repository.id -eq 1520327417 -and $event.repository.private -eq $false -and $event.repository.default_branch -ceq 'main') 'trusted-event'
+          Need ($env:EXPECTED_HEAD -cmatch '^[0-9a-f]{40}$' -and $env:GITHUB_SHA -ceq $env:EXPECTED_HEAD) 'exact-workflow-head'
+          Need ($env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64' -and [Environment]::Is64BitProcess -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ceq 'X64') 'native-x64'
+          $receiptPath=Join-Path $env:RUNNER_TEMP 'wang-tts-asr-receipt.json'
+          Need (!(Test-Path -LiteralPath $receiptPath)) 'receipt-absence'
+          $root=Join-Path $env:RUNNER_TEMP ('wang-tts-asr-'+[Guid]::NewGuid().ToString('N'))
+          Need ($root -cmatch '^[\x20-\x7e]+$' -and !(Test-Path -LiteralPath $root)) 'scratch-absence'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $receipt=[ordered]@{format='wang-tts-developer-whisper-asr-witness/1';status='Failed';stage='setup';run_id=$env:GITHUB_RUN_ID;attempt=$env:GITHUB_RUN_ATTEMPT;workflow_sha=$env:GITHUB_SHA;runner='windows-2025-x64';external_model=$true;independent_model_executed=$false;native_wang_inference=$false;semantic_emotion_claim=$false;commands=@();cleanup=$false}
+          $oldTemp=$env:TEMP;$oldTmp=$env:TMP
+          try {
+           $env:TEMP=$root;$env:TMP=$root
+           Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          using System.Threading;
+          using System.Threading.Tasks;
+          using Microsoft.Win32.SafeHandles;
+          public sealed class WangOwnedChild : IDisposable {
+           [StructLayout(LayoutKind.Sequential)] struct SA {public int nLength;public IntPtr lpSecurityDescriptor;[MarshalAs(UnmanagedType.Bool)]public bool bInheritHandle;}
+           [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct SI {
+            public int cb;public IntPtr reserved,desktop,title;public uint x,y,xSize,ySize,xChars,yChars,fill,flags;public ushort show,reserved2;public IntPtr reservedBytes,stdin,stdout,stderr;
+           }
+           [StructLayout(LayoutKind.Sequential)] struct SIEX {public SI startup;public IntPtr attributes;}
+           [StructLayout(LayoutKind.Sequential)] struct PI {public IntPtr process,thread;public uint pid,tid;}
+           [StructLayout(LayoutKind.Sequential)] struct BASIC {public long perProcessTime,perJobTime;public uint flags;public UIntPtr min,max;public uint active;public UIntPtr affinity;public uint priority,scheduling;}
+           [StructLayout(LayoutKind.Sequential)] struct IO {public ulong readOps,writeOps,otherOps,readBytes,writeBytes,otherBytes;}
+           [StructLayout(LayoutKind.Sequential)] struct EXT {public BASIC basic;public IO io;public UIntPtr processMem,jobMem,peakProcessMem,peakJobMem;}
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool CreatePipe(out IntPtr read,out IntPtr write,ref SA attributes,uint size);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetHandleInformation(IntPtr handle,uint mask,uint flags);
+           [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateJobObjectW(IntPtr security,string name);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int kind,ref EXT info,uint size);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateJobObject(IntPtr job,uint code);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr list,int count,uint flags,ref IntPtr size);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool UpdateProcThreadAttribute(IntPtr list,uint flags,IntPtr attribute,IntPtr value,IntPtr size,IntPtr previous,IntPtr returned);
+           [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
+           [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateProcessW(string app,StringBuilder command,IntPtr psec,IntPtr tsec,[MarshalAs(UnmanagedType.Bool)]bool inherit,uint flags,IntPtr env,string cwd,ref SIEX startup,out PI process);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool IsWow64Process2(IntPtr process,out ushort processMachine,out ushort nativeMachine);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle,uint ms);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr handle,out uint code);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint code);
+           [DllImport("kernel32.dll",SetLastError=true)] static extern bool CloseHandle(IntPtr handle);
+           static void Need(bool ok,string why){if(!ok)throw new InvalidOperationException(why+" (Win32 "+Marshal.GetLastWin32Error()+")");}
+           static void Close(ref IntPtr x){if(x!=IntPtr.Zero){CloseHandle(x);x=IntPtr.Zero;}}
+           static string Quote(string s){
+            if(s.Length>0&&s.IndexOfAny(new[]{' ','\t','"'})<0)return s;
+            var b=new StringBuilder("\"");int slash=0;
+            foreach(char c in s){if(c=='\\'){slash++;continue;}if(c=='"'){b.Append('\\',slash*2+1);b.Append('"');}else{b.Append('\\',slash);b.Append(c);}slash=0;}
+            b.Append('\\',slash*2);b.Append('"');return b.ToString();
+           }
+           const uint CAP=65536;
+           IntPtr job,process;FileStream output,error;
+           readonly MemoryStream stdout=new MemoryStream(),stderr=new MemoryStream();
+           readonly object outLock=new object(),errLock=new object();
+           Task outTask,errTask;volatile bool overflow;bool disposed;
+           public ushort ProcessMachine{get;private set;} public ushort NativeMachine{get;private set;}
+           public uint ExitCode{get;private set;} public byte[] Stdout{get{lock(outLock)return stdout.ToArray();}} public byte[] Stderr{get{lock(errLock)return stderr.ToArray();}}
+           WangOwnedChild(){}
+           public static WangOwnedChild Start(string exe,string[] argv,string cwd,IDictionary<string,string> env,bool requireNative){
+            var child=new WangOwnedChild();IntPtr or=IntPtr.Zero,ow=IntPtr.Zero,er=IntPtr.Zero,ew=IntPtr.Zero,ir=IntPtr.Zero,iw=IntPtr.Zero,block=IntPtr.Zero,attrs=IntPtr.Zero,handles=IntPtr.Zero;bool attrsReady=false;PI pi=new PI();
+            try{
+             var sa=new SA{nLength=Marshal.SizeOf(typeof(SA)),bInheritHandle=true};
+             Need(CreatePipe(out or,out ow,ref sa,0)&&CreatePipe(out er,out ew,ref sa,0)&&CreatePipe(out ir,out iw,ref sa,0),"owned child pipes");
+             Need(SetHandleInformation(or,1,0)&&SetHandleInformation(er,1,0)&&SetHandleInformation(iw,1,0),"private parent pipe handles");
+             child.job=CreateJobObjectW(IntPtr.Zero,null);Need(child.job!=IntPtr.Zero,"owned job");
+             var ext=new EXT();ext.basic.flags=0x2000;Need(SetInformationJobObject(child.job,9,ref ext,(uint)Marshal.SizeOf(typeof(EXT))),"job kill-on-close");
+             var command=new StringBuilder(Quote(exe));foreach(var arg in argv){command.Append(' ').Append(Quote(arg));}
+             var ordered=new SortedDictionary<string,string>(env,StringComparer.OrdinalIgnoreCase);var e=new StringBuilder();foreach(var pair in ordered){Need(pair.Key.IndexOf('=')<0&&pair.Key.IndexOf('\0')<0&&pair.Value.IndexOf('\0')<0,"environment key/value");e.Append(pair.Key).Append('=').Append(pair.Value).Append('\0');}e.Append('\0');
+             block=Marshal.StringToHGlobalUni(e.ToString());
+             IntPtr attrSize=IntPtr.Zero;InitializeProcThreadAttributeList(IntPtr.Zero,1,0,ref attrSize);Need(attrSize.ToInt64()>0&&attrSize.ToInt64()<=65536,"attribute extent");
+             attrs=Marshal.AllocHGlobal(attrSize);Need(InitializeProcThreadAttributeList(attrs,1,0,ref attrSize),"handle-list attributes");attrsReady=true;
+             handles=Marshal.AllocHGlobal(IntPtr.Size*3);Marshal.Copy(new[]{ir,ow,ew},0,handles,3);
+             Need(UpdateProcThreadAttribute(attrs,0,new IntPtr(0x00020002),handles,new IntPtr(IntPtr.Size*3),IntPtr.Zero,IntPtr.Zero),"exact inherited pipes");
+             var si=new SIEX{startup=new SI{cb=Marshal.SizeOf(typeof(SIEX)),flags=0x100,stdin=ir,stdout=ow,stderr=ew},attributes=attrs};
+             Need(CreateProcessW(exe,command,IntPtr.Zero,IntPtr.Zero,true,0x08080404,block,cwd,ref si,out pi),"create suspended child");
+             child.process=pi.process;pi.process=IntPtr.Zero;
+             Need(AssignProcessToJobObject(child.job,child.process),"assign suspended child to job");
+             ushort pm,nm;Need(IsWow64Process2(child.process,out pm,out nm),"actual child ISA");child.ProcessMachine=pm;child.NativeMachine=nm;
+             if(requireNative)Need(pm==0&&nm==0x8664,"child must be native x64");
+             Close(ref ow);Close(ref ew);Close(ref ir);Close(ref iw);
+             child.output=new FileStream(new SafeFileHandle(or,true),FileAccess.Read,4096,false);or=IntPtr.Zero;
+             child.error=new FileStream(new SafeFileHandle(er,true),FileAccess.Read,4096,false);er=IntPtr.Zero;
+             child.outTask=Task.Run(()=>child.Drain(child.output,child.stdout,child.outLock));
+             child.errTask=Task.Run(()=>child.Drain(child.error,child.stderr,child.errLock));
+             Need(ResumeThread(pi.thread)==1,"resume exact suspended child");Close(ref pi.thread);return child;
+            }catch{if(child.process!=IntPtr.Zero)TerminateProcess(child.process,125);child.Dispose();throw;}
+            finally{Close(ref pi.thread);Close(ref pi.process);Close(ref or);Close(ref ow);Close(ref er);Close(ref ew);Close(ref ir);Close(ref iw);if(attrsReady)DeleteProcThreadAttributeList(attrs);if(attrs!=IntPtr.Zero)Marshal.FreeHGlobal(attrs);if(handles!=IntPtr.Zero)Marshal.FreeHGlobal(handles);if(block!=IntPtr.Zero)Marshal.FreeHGlobal(block);}
+           }
+           void Drain(Stream stream,MemoryStream memory,object gate){
+            var b=new byte[4096];try{while(true){int n=stream.Read(b,0,b.Length);if(n==0)break;lock(gate){if(memory.Length+n>CAP){overflow=true;TerminateJobObject(job,125);return;}memory.Write(b,0,n);}}}catch(ObjectDisposedException){if(!disposed)throw;}
+           }
+           public string ReadyLine(int ms){
+            var stop=DateTime.UtcNow.AddMilliseconds(ms);
+            while(DateTime.UtcNow<stop){Need(!overflow,"child output bound");var bytes=Stdout;int end=Array.IndexOf(bytes,(byte)10);if(end>=0)return new UTF8Encoding(false,true).GetString(bytes,0,end).TrimEnd('\r');Need(WaitForSingleObject(process,0)!=0,"child exited before ready");Thread.Sleep(10);}
+            throw new TimeoutException("owned child readiness timeout");
+           }
+           public void Finish(int ms){
+            var stop=DateTime.UtcNow.AddMilliseconds(ms);
+            while(DateTime.UtcNow<stop){Need(!overflow,"child output bound");uint wait=WaitForSingleObject(process,25);Need(wait==0||wait==258,"child wait");if(wait==0&&outTask.IsCompleted&&errTask.IsCompleted){outTask.GetAwaiter().GetResult();errTask.GetAwaiter().GetResult();Need(!overflow,"final child output bound");uint code;Need(GetExitCodeProcess(process,out code),"child exit");ExitCode=code;return;}}
+            TerminateJobObject(job,125);throw new TimeoutException("owned child deadline");
+           }
+           public void Dispose(){
+            if(disposed)return;disposed=true;
+            if(job!=IntPtr.Zero){TerminateJobObject(job,125);Close(ref job);}
+            bool retired=true;if(process!=IntPtr.Zero){retired=WaitForSingleObject(process,5000)==0;Close(ref process);}
+            if(output!=null)output.Dispose();if(error!=null)error.Dispose();
+            try{if(outTask!=null&&errTask!=null)retired=Task.WaitAll(new[]{outTask,errTask},5000)&&retired;}catch{retired=false;}
+            stdout.Dispose();stderr.Dispose();if(!retired)throw new InvalidOperationException("owned child retirement incomplete");
+           }
+          }
+          '@
+           $system=Join-Path $env:SystemRoot 'System32'
+           $speechExe=Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+           $python=(Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+           Need ([IO.Path]::IsPathFullyQualified($python) -and $python.StartsWith($env:RUNNER_TOOL_CACHE+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) 'runner-python'
+           $childEnv=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+           foreach($pair in @{SystemRoot=$env:SystemRoot;WINDIR=$env:SystemRoot;PATH=$system;TEMP=$root;TMP=$root;WANG_ASR_ROOT=$root}.GetEnumerator()){$childEnv.Add($pair.Key,$pair.Value)}
+           function HashBytes([byte[]]$b) {return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($b)).ToLowerInvariant()}
+           function RunChild([string]$label,[string]$exe,[string[]]$argv,[string]$cwd,[int]$ms,[bool]$json) {
+            $child=$null
+            try{
+             $child=[WangOwnedChild]::Start($exe,$argv,$cwd,$childEnv,$true)
+             $child.Finish($ms)
+             $o=$child.Stdout;$e=$child.Stderr
+             $receipt.commands+=,[ordered]@{label=$label;exit=[long]$child.ExitCode;stdout_bytes=$o.Length;stdout_sha256=(HashBytes $o);stderr_bytes=$e.Length;stderr_sha256=(HashBytes $e);native_machine=[int]$child.NativeMachine;process_machine=[int]$child.ProcessMachine}
+             Need ($child.ExitCode -eq 0) ($label+'-exit')
+             if($label -ceq 'whisper-cli'){return ,$o}
+             if($json){Need ($e.Length -eq 0 -and $o.Length -gt 0) ($label+'-json');return ([Text.UTF8Encoding]::new($false,$true).GetString($o)|ConvertFrom-Json -AsHashtable)}
+            }finally{if($null -ne $child){$child.Dispose()}}
+           }
+           $receipt.stage='synthetic-audio'
+           $speech=@'
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Speech
+          $s=[System.Speech.Synthesis.SpeechSynthesizer]::new()
+          try {
+           if($s.Voice.Culture.Name -cne 'en-US'){throw 'English default voice unavailable'}
+           $format=[System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono)
+           $s.SetOutputToWaveFile((Join-Path $env:WANG_ASR_ROOT 'speech.wav'),$format)
+           $s.Speak('The blue lantern glows beside the river.')
+           $s.SetOutputToNull()
+          } finally {$s.Dispose()}
+          '@
+           $speechCommand=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($speech))
+           $null=RunChild 'synthesis' $speechExe @('-NoProfile','-NonInteractive','-EncodedCommand',$speechCommand) $root 30000 $false
+           $pyText=@'
+          import hashlib,json,os,pathlib,re,stat,struct,sys,urllib.parse,urllib.request,wave,zipfile
+          ROOT=pathlib.Path(os.environ["WANG_ASR_ROOT"])
+          MODEL=("https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.bin",77691713,"be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21")
+          ZIP=("https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.3/whisper-bin-x64.zip",3968674,"d824b1e37599f882b396e73f1ee0bfd5d0529f700314c48311dcbd00b803321d")
+          HOSTS={"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","huggingface.co","cas-bridge.xethub.hf.co","cdn-lfs.huggingface.co","cdn-lfs-us-1.huggingface.co"}
+          PHRASE="The blue lantern glows beside the river."
+          def need(ok,code):
+              if not ok: raise ValueError(code)
+          def emit(obj): print(json.dumps(obj,ensure_ascii=True,separators=(",",":")))
+          def digest(p,cap):
+              need(p.is_file() and not p.is_symlink(),"file")
+              with p.open("rb") as f:
+                  h=hashlib.sha256(); size=0
+                  while data:=f.read(65536):
+                      size+=len(data);need(size<=cap,"extent");h.update(data)
+              return {"bytes":size,"sha256":h.hexdigest()}
+          def url_ok(url):
+              p=urllib.parse.urlsplit(url)
+              need(p.scheme=="https" and p.hostname in HOSTS and p.port in (443,None) and p.username is None and p.password is None and not p.fragment,"redirect")
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              max_redirections=4
+              max_repeats=1
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  url_ok(newurl);return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(spec,destination):
+              url,want,sha=spec;url_ok(url)
+              op=urllib.request.build_opener(urllib.request.ProxyHandler({}),Redirect())
+              with op.open(urllib.request.Request(url,headers={"User-Agent":"WangTtsDeveloperWitness/1","Accept-Encoding":"identity"}),timeout=20) as response,destination.open("xb") as out:
+                  url_ok(response.geturl());need(response.status==200 and response.headers.get("Content-Encoding","identity").lower()=="identity","response")
+                  size=0;h=hashlib.sha256()
+                  while data:=response.read(65536):
+                      size+=len(data);need(size<=want,"download-extent");h.update(data);out.write(data)
+                  need(size==want and h.hexdigest()==sha,"download-digest")
+              return {"bytes":size,"sha256":sha}
+          def audio():
+              p=ROOT/"speech.wav";info=digest(p,1048576)
+              with wave.open(str(p),"rb") as f:
+                  n=f.getnframes();need(f.getnchannels()==1 and f.getsampwidth()==2 and f.getframerate()==16000 and f.getcomptype()=="NONE" and 0<n<=256000,"wav-geometry")
+                  data=f.readframes(n);need(len(data)==n*2 and not f.readframes(1),"wav-extent")
+              need(any(data),"empty-voice")
+              return {"wav":info,"pcm":{"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest(),"frames":n,"sample_rate":16000,"channels":1,"encoding":"pcm_s16le"}}
+          def extract():
+              root=ROOT/"bin";root.mkdir()
+              seen=set();total=0;candidate=[]
+              with zipfile.ZipFile(ROOT/"whisper.zip") as z:
+                  entries=z.infolist();need(0<len(entries)<=128,"zip-count")
+                  for v in entries:
+                      name=v.filename
+                      need(name.isascii() and "\\" not in name and not name.startswith("/") and "\0" not in name and ":" not in name,"zip-name")
+                      parts=name.rstrip("/").split("/")
+                      need(all(re.fullmatch(r"[A-Za-z0-9_. -]{1,100}",p) and p not in (".","..") and not p.endswith(("."," ")) and p.split(".")[0].upper() not in {"CON","PRN","AUX","NUL",*[f"COM{i}" for i in range(1,10)],*[f"LPT{i}" for i in range(1,10)]} for p in parts),"zip-parts")
+                      key="/".join(parts).casefold();need(key not in seen,"zip-duplicate");seen.add(key)
+                      mode=(v.external_attr>>16)&0xffff;kind=stat.S_IFMT(mode)
+                      need(v.flag_bits&1==0 and v.external_attr&0x400==0 and kind in (0,stat.S_IFREG,stat.S_IFDIR),"zip-mode")
+                      out=root.joinpath(*parts)
+                      if v.is_dir():
+                          need(kind in (0,stat.S_IFDIR) and v.file_size==0,"zip-directory");out.mkdir(parents=True,exist_ok=True);continue
+                      need(kind in (0,stat.S_IFREG) and 0<=v.file_size<=64*1024*1024,"zip-file")
+                      total+=v.file_size;need(total<=64*1024*1024,"zip-total");out.parent.mkdir(parents=True,exist_ok=True)
+                      size=0
+                      with z.open(v) as source,out.open("xb") as target:
+                          while data:=source.read(65536):
+                              size+=len(data);need(size<=v.file_size,"zip-expand");target.write(data)
+                      need(size==v.file_size,"zip-extent")
+                      if out.name.casefold()=="whisper-cli.exe": candidate.append(out)
+              need(len(candidate)==1,"binary-unique");p=candidate[0]
+              with p.open("rb") as f:
+                  dos=f.read(64);need(len(dos)==64 and dos[:2]==b"MZ","pe-dos")
+                  offset=struct.unpack_from("<I",dos,60)[0];need(64<=offset<=1048576,"pe-offset")
+                  f.seek(offset);pe=f.read(26);need(len(pe)==26 and pe[:4]==b"PE\0\0" and struct.unpack_from("<H",pe,4)[0]==0x8664 and struct.unpack_from("<H",pe,24)[0]==0x20b,"pe-x64")
+              return {"entry":p.relative_to(ROOT).as_posix(),"file":digest(p,64*1024*1024),"extracted_bytes":total,"entries":len(entries)}
+          def tokens(s):
+              return re.findall(r"[a-z0-9]+",s.lower(),flags=re.ASCII)
+          def evaluate():
+              p=ROOT/"result.txt";info=digest(p,65536)
+              text=p.read_bytes().decode("utf-8",errors="strict").strip();need(0<len(text.encode("utf-8"))<=1024,"asr-bound")
+              a,b=tokens(PHRASE),tokens(text);need(0<len(b)<=128,"asr-tokens")
+              prev=list(range(len(b)+1))
+              for i,w in enumerate(a,1):
+                  cur=[i]
+                  for j,v in enumerate(b,1):cur.append(min(prev[j]+1,cur[j-1]+1,prev[j-1]+(w!=v)))
+                  prev=cur
+              return {"result":info,"expected_words":len(a),"actual_words":len(b),"word_edit_distance":prev[-1],"wer":prev[-1]/len(a),"expected_text":PHRASE,"actual_text":text,"comparison":"ASCII lowercase alphanumeric word tokens; punctuation omitted"}
+          def main():
+              mode=sys.argv[1]
+              if mode=="audio":emit(audio())
+              elif mode=="acquire":
+                  # Only reached after independent fixture preflight.
+                  a=audio();z=acquire(ZIP,ROOT/"whisper.zip");m=acquire(MODEL,ROOT/"tiny.bin")
+                  h=hashlib.sha1()
+                  with (ROOT/"tiny.bin").open("rb") as f:
+                      while data:=f.read(65536):h.update(data)
+                  need(h.hexdigest()=="bd577a113a864445d4c299885e0cb97d4ba92b5f","model-sha1")
+                  emit({"archive":z,"model":m,"model_sha1":h.hexdigest(),"binary":extract(),"audio":a})
+              elif mode=="evaluate":emit(evaluate())
+              else:raise ValueError("mode")
+          try:main()
+          except Exception:
+              # No URLs, local paths, HTTP signed queries, or exception content in the receipt.
+              print("ASR_WITNESS_REFUSED",file=sys.stderr);sys.exit(1)
+          '@
+           $pyFile=Join-Path $root 'witness.py';[IO.File]::WriteAllText($pyFile,$pyText,[Text.UTF8Encoding]::new($false))
+           $receipt.audio=RunChild 'audio-preflight' $python @('-I',$pyFile,'audio') $root 10000 $true
+           $receipt.stage='acquisition'
+           $receipt.acquisition=RunChild 'acquire' $python @('-I',$pyFile,'acquire') $root 150000 $true
+           Need ($receipt.acquisition.audio.pcm.sha256 -ceq $receipt.audio.pcm.sha256 -and $receipt.acquisition.audio.wav.sha256 -ceq $receipt.audio.wav.sha256) 'fixture-rechecked'
+           $receipt.stage='native-inference'
+           $exe=Join-Path $root $receipt.acquisition.binary.entry
+           Need ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $receipt.acquisition.binary.file.sha256) 'exact-executable'
+           $model=Join-Path $root 'tiny.bin';$audio=Join-Path $root 'speech.wav';$output=Join-Path $root 'result.txt'
+           # No intentional network operations after acquisition. No OS-level firewall claim.
+           [byte[]]$asr=RunChild 'whisper-cli' $exe @('-t','1','-p','1','-ng','-l','en','-nf','-bo','1','-bs','1','-np','-nt','-m',$model,'-f',$audio) $root 90000 $false
+           Need ($asr.Length -gt 0 -and $asr.Length -le 65536) 'asr-output'
+           [IO.File]::WriteAllBytes($output,$asr)
+           $receipt.stage='compare'
+           $receipt.comparison=RunChild 'compare' $python @('-I',$pyFile,'evaluate') $root 10000 $true
+           $receipt.independent_model_executed=$true
+           $receipt.model_input_pcm=$receipt.audio.pcm
+           $receipt.original_pcm=$receipt.audio.pcm
+           $receipt.preprocessing='Identity/PCM16LE/16000/mono; no resampling'
+           $receipt.time_mapping='model frame n equals original frame n'
+           $receipt.status='Measured'
+           $receipt.stage='complete'
+          } catch {
+           # No raw URL, token, signed download query, path, or exception text published.
+           $receipt.failure='BoundedWitnessRefused'
+          } finally {
+           $env:TEMP=$oldTemp;$env:TMP=$oldTmp
+           try{Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop;$receipt.cleanup=!(Test-Path -LiteralPath $root)}catch{$receipt.cleanup=$false}
+           if(!$receipt.cleanup){$receipt.status='Failed';$receipt.stage='cleanup'}
+           $compact=$receipt|ConvertTo-Json -Depth 12 -Compress
+           $encoded=[Text.UTF8Encoding]::new($false).GetBytes($compact)
+           Need ($encoded.Length -le 32768) 'receipt-bound'
+           [IO.File]::WriteAllBytes($receiptPath,$encoded)
+           Write-Host ('Witness status: '+$receipt.status+' stage='+$receipt.stage+' cleanup='+$receipt.cleanup)
+          }
+          Need ($receipt.status -ceq 'Measured' -and $receipt.cleanup) 'witness-not-measured'
+          
+      - name: Retain only compact synthetic measurement receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-whisper-asr-witness
+          path: ${{ runner.temp }}/wang-tts-asr-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
