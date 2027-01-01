@@ -1,0 +1,66 @@
+import "../../src/QwenSpeechTokenizer.wang" as Qwen;
+import FileSystem;
+fn CheckIds(actual: List<int64>,expected: [int64]) {
+    AssertEq(actual.Len(),expected.Len());
+    for i in 0..expected.Len() { AssertEq(actual.Get(i),expected[i]); }
+}
+fn CheckOrdinary(table: Qwen.QwenSpeechTokenizer,text: string,expected: [int64]) {
+    const got=Qwen.EncodeQwenOrdinaryText(table,text,256,256,128,128,256,1000000);
+    Assert(got.Ok);CheckIds(got.TokenIds,expected);Assert(got.Work>=2363);
+}
+fn CheckRole(table: Qwen.QwenSpeechTokenizer,text: string,role: string,full: [int64],content: [int64]) {
+    const got=Qwen.EncodeQwenSpeechRole(table,text,role,256,256,128,128,256,1000000);
+    Assert(got.Ok);CheckIds(got.FullIds,full);CheckIds(got.ContentIds,content);Assert(got.Work>=2363);
+}
+@Test
+fn QwenSpeechTokenizerOfficialSelectedIds() {
+    const vocab=FileSystem.read_byte_buf_limited_large("data/QwenBaseVocab.json",2776833);
+    const merges=FileSystem.read_byte_buf_limited_large("data/QwenBaseMerges.txt",1671839);
+    const config=FileSystem.read_byte_buf_limited("data/QwenBaseTokenizerConfig.json",7344);
+    const nfc=FileSystem.read_byte_buf_limited("data/QwenUnicode9Canonical.tsv",62120);
+    const regex=FileSystem.read_byte_buf_limited("data/QwenOnig16RegexClasses.tsv",40212);
+    Assert(vocab.ok&&merges.ok&&config.ok&&nfc.ok&&regex.ok);
+    const wrong=config.data.Slice(0,config.data.Len());wrong[0]=88;
+    const failed=Qwen.LoadQwenSpeechTokenizer(vocab.data,merges.data,wrong,nfc.data,regex.data);
+    Assert(!Qwen.QwenSpeechTokenizerOk(failed));AssertEq(Qwen.QwenSpeechTokenizerCode(failed),"ConfigIdentity");
+    const bad=Qwen.EncodeQwenOrdinaryText(failed,"a",256,256,128,128,256,1000000);
+    Assert(!bad.Ok);AssertEq(bad.Code,"InvalidTable");AssertEq(bad.TokenIds.Len(),0);
+    const table=Qwen.LoadQwenSpeechTokenizer(vocab.data,merges.data,config.data,nfc.data,regex.data);
+    Assert(Qwen.QwenSpeechTokenizerOk(table));AssertEq(Qwen.QwenSpeechTokenizerProfile(table),"Qwen3-TTS-12Hz-0.6B-Base@5d83992436eae1d760afd27aff78a71d676296fc");
+    // Mandarin selected whole-role witness vector.
+    CheckOrdinary(table,"门牌是１２号。",[64689,99327,20412,20109,24918,17992,1773]);
+    CheckRole(table,"门牌是１２号。","target",[151644,77091,198,64689,99327,20412,20109,24918,17992,1773,151645,198,151644,77091,198],[64689,99327,20412,20109,24918,17992,1773]);
+    CheckRole(table,"门牌是１２号。","reference",[151644,77091,198,64689,99327,20412,20109,24918,17992,1773,151645,198],[64689,99327,20412,20109,24918,17992,1773]);
+    // Japanese selected whole-role witness vector.
+    CheckOrdinary(table,"次は二階です。",[32571,15322,40820,103778,37541,1773]);
+    CheckRole(table,"次は二階です。","target",[151644,77091,198,32571,15322,40820,103778,37541,1773,151645,198,151644,77091,198],[32571,15322,40820,103778,37541,1773]);
+    CheckRole(table,"次は二階です。","reference",[151644,77091,198,32571,15322,40820,103778,37541,1773,151645,198],[32571,15322,40820,103778,37541,1773]);
+    // Mixed NFC selected whole-role witness vector.
+    CheckOrdinary(table,"Café don't 12\r\n",[34,2577,963,1513,944,220,16,17,319]);
+    CheckRole(table,"Café don't 12\r\n","target",[151644,77091,198,34,2577,963,1513,944,220,16,17,319,151645,198,151644,77091,198],[34,2577,963,1513,944,220,16,17,319]);
+    CheckRole(table,"Café don't 12\r\n","reference",[151644,77091,198,34,2577,963,1513,944,220,16,17,319,151645,198],[34,2577,963,1513,944,220,16,17,319]);
+    // Leading whitespace selected whole-role witness vector.
+    CheckOrdinary(table," \n你好",[715,108386]);
+    CheckRole(table," \n你好","target",[151644,77091,26809,108386,151645,198,151644,77091,198],[108386]);
+    CheckRole(table," \n你好","reference",[151644,77091,26809,108386,151645,198],[108386]);
+    CheckOrdinary(table,"",[]);
+    CheckRole(table,"","target",[151644,77091,198,151645,198,151644,77091,198],[]);
+    CheckRole(table,"","reference",[151644,77091,198,151645,198],[]);
+    for token in ["<|endoftext|>","<|im_start|>","<|im_end|>","<|object_ref_start|>","<|object_ref_end|>","<|box_start|>","<|box_end|>","<|quad_start|>","<|quad_end|>","<|vision_start|>","<|vision_end|>","<|vision_pad|>","<|image_pad|>","<|video_pad|>","<tool_call>","</tool_call>","<|fim_prefix|>","<|fim_middle|>","<|fim_suffix|>","<|fim_pad|>","<|repo_name|>","<|file_sep|>","<tool_response>","</tool_response>","<think>","</think>","<|audio_start|>","<|audio_end|>","<tts_pad>","<tts_text_bos>","<tts_text_eod>","<tts_text_bos_single>","<|audio_pad|>"] {
+        const reserved="literal "+token+" aloud";
+        const plain=Qwen.EncodeQwenOrdinaryText(table,reserved,256,256,128,128,256,1000000);
+        Assert(!plain.Ok);AssertEq(plain.Code,"ReservedAddedToken");AssertEq(plain.TokenIds.Len(),0);
+        const role=Qwen.EncodeQwenSpeechRole(table,reserved,"target",256,256,128,128,256,1000000);
+        Assert(!role.Ok);AssertEq(role.Code,"ReservedAddedToken");AssertEq(role.FullIds.Len(),0);AssertEq(role.ContentIds.Len(),0);
+    }
+    const work=Qwen.EncodeQwenOrdinaryText(table,"a",256,256,128,128,256,1);
+    Assert(!work.Ok);AssertEq(work.Code,"WorkBudget");AssertEq(work.TokenIds.Len(),0);
+    const tokens=Qwen.EncodeQwenOrdinaryText(table,"门牌是１２号。",256,256,128,128,1,1000000);
+    Assert(!tokens.Ok);AssertEq(tokens.Code,"TokenBudget");AssertEq(tokens.TokenIds.Len(),0);
+    const normalized=Qwen.EncodeQwenOrdinaryText(table,"é",256,1,128,128,256,1000000);
+    Assert(!normalized.Ok);AssertEq(normalized.Code,"NormalizedByteBudget");AssertEq(normalized.TokenIds.Len(),0);
+    const mode=Qwen.EncodeQwenSpeechRole(table,"a","unknown",256,256,128,128,256,1000000);
+    Assert(!mode.Ok);AssertEq(mode.Code,"UnknownRole");AssertEq(mode.FullIds.Len(),0);
+    const roleBudget=Qwen.EncodeQwenSpeechRole(table,"a","target",256,256,128,128,7,1000000);
+    Assert(!roleBudget.Ok);AssertEq(roleBudget.Code,"TokenBudget");AssertEq(roleBudget.FullIds.Len(),0);
+}

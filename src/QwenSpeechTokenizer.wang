@@ -1,0 +1,139 @@
+// Exact Base text-tokenizer composition, optional and no runtime downloads.
+import "./QwenNfc9.wang" as Nfc;
+import "./QwenRegexSplit.wang" as Split;
+import "./IndexedByteBpe.wang" as Bpe;
+
+pub class QwenSpeechTokenizer {
+    private readonly Ok: bool;
+    private readonly Code: string;
+    private readonly Nfc: Nfc.QwenNfc9Table;
+    private readonly Regex: Split.RegexClassTable;
+    private readonly Bpe: Bpe.IndexedByteBpeTable;
+}
+pub class QwenOrdinaryIds {
+    Ok: bool;
+    Code: string;
+    TokenIds: List<int64>;
+    Work: int64;
+}
+pub class QwenSpeechRoleIds {
+    Ok: bool;
+    Code: string;
+    FullIds: List<int64>;
+    ContentIds: List<int64>;
+    Work: int64;
+}
+fn badTokenizer(code: string) -> QwenSpeechTokenizer {
+    const n=Nfc.LoadQwenNfc9(b"",1);
+    const s=Split.LoadQwenRegexClasses(b"",1);
+    const b=Bpe.LoadIndexedByteBpe(b"",b"","","",256,0,256);
+    return new QwenSpeechTokenizer { Ok:false, Code:code, Nfc:n, Regex:s, Bpe:b };
+}
+fn badOrdinary(code: string) -> QwenOrdinaryIds {
+    return new QwenOrdinaryIds { Ok:false, Code:code, TokenIds:List.New(), Work:0 };
+}
+fn badRole(code: string) -> QwenSpeechRoleIds {
+    return new QwenSpeechRoleIds { Ok:false, Code:code, FullIds:List.New(), ContentIds:List.New(), Work:0 };
+}
+pub fn QwenSpeechTokenizerOk(table: QwenSpeechTokenizer) -> bool { return table.Ok; }
+pub fn QwenSpeechTokenizerCode(table: QwenSpeechTokenizer) -> string { return table.Code.AsBytes().AsString(); }
+pub fn QwenSpeechTokenizerProfile(table: QwenSpeechTokenizer) -> string {
+    if (!table.Ok) { return ""; }
+    return "Qwen3-TTS-12Hz-0.6B-Base@5d83992436eae1d760afd27aff78a71d676296fc";
+}
+fn rawDigest(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes();
+    const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+// The five raw caller-owned inputs are explicit. Fixed config identity
+// binds the role/added-token profile; the base BPE admits only IDs <151643.
+pub fn LoadQwenSpeechTokenizer(vocab: bytes,merges: bytes,config: bytes,nfc: bytes,regex: bytes) -> QwenSpeechTokenizer {
+    if (vocab.Len()!=2776833 || merges.Len()!=1671839 || config.Len()!=7344 ||
+        (nfc.Len()!=62120 && nfc.Len()!=64995) || (regex.Len()!=40212 && regex.Len()!=42576)) {
+        return badTokenizer("AssetExtent");
+    }
+    if (rawDigest(config)!="dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670") { return badTokenizer("ConfigIdentity"); }
+    const n=Nfc.LoadQwenNfc9(nfc,65536);
+    if (!Nfc.QwenNfc9TableOk(n)) { return badTokenizer("Nfc:"+Nfc.QwenNfc9TableCode(n)); }
+    const s=Split.LoadQwenRegexClasses(regex,65536);
+    if (!Split.QwenRegexTableOk(s)) { return badTokenizer("Regex:"+Split.QwenRegexTableCode(s)); }
+    const b=Bpe.LoadIndexedByteBpe(vocab,merges,"ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910","599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",151643,151387,151643);
+    if (!Bpe.IndexedByteBpeOk(b)) { return badTokenizer("Bpe:"+Bpe.IndexedByteBpeCode(b)); }
+    if (Bpe.IndexedByteBpeVocabularyCount(b)!=151643 || Bpe.IndexedByteBpeMergeCount(b)!=151387 || Bpe.IndexedByteBpeTokenIdExclusive(b)!=151643) { return badTokenizer("AssetCounts"); }
+    return new QwenSpeechTokenizer { Ok:true, Code:"", Nfc:n, Regex:s, Bpe:b };
+}
+// Every exact added-token literal in the pinned config is refused in raw
+// ordinary speech and caller text for a role. No special ID from text.
+fn containsReserved(text: string) -> bool {
+    const reserved=["<|endoftext|>","<|im_start|>","<|im_end|>","<|object_ref_start|>","<|object_ref_end|>","<|box_start|>","<|box_end|>","<|quad_start|>","<|quad_end|>","<|vision_start|>","<|vision_end|>","<|vision_pad|>","<|image_pad|>","<|video_pad|>","<tool_call>","</tool_call>","<|fim_prefix|>","<|fim_middle|>","<|fim_suffix|>","<|fim_pad|>","<|repo_name|>","<|file_sep|>","<tool_response>","</tool_response>","<think>","</think>","<|audio_start|>","<|audio_end|>","<tts_pad>","<tts_text_bos>","<tts_text_eod>","<tts_text_bos_single>","<|audio_pad|>"];
+    for i in 0..reserved.Len() { if (text.Contains(reserved[i])) { return true; } }
+    return false;
+}
+fn validBudgets(maxInputBytes: int32,maxNormalizedBytes: int32,maxScalars: int32,maxPieces: int32,maxTokens: int32,maxWork: int64) -> bool {
+    return maxInputBytes>=1 && maxInputBytes<=65536 && maxNormalizedBytes>=1 && maxNormalizedBytes<=65536 &&
+        maxScalars>=1 && maxScalars<=16384 && maxPieces>=1 && maxPieces<=4096 &&
+        maxTokens>=1 && maxTokens<=65536 && maxWork>=1 && maxWork<=16777216;
+}
+fn cappedWork(remaining: int64,cap: int64) -> int64 {
+    if (remaining<cap) { return remaining; }
+    return cap;
+}
+fn encodeSegment(table: QwenSpeechTokenizer,text: string,maxInputBytes: int32,maxNormalizedBytes: int32,maxScalars: int32,maxPieces: int32,maxTokens: int32,maxWork: int64) -> QwenOrdinaryIds {
+    if (!table.Ok) { return badOrdinary("InvalidTable"); }
+    if (!validBudgets(maxInputBytes,maxNormalizedBytes,maxScalars,maxPieces,maxTokens,maxWork) || text.Len()>maxInputBytes || text.AsBytes().Len()>maxInputBytes) {
+        return badOrdinary("InvalidBudget");
+    }
+    const normalized=Nfc.NormalizeQwenNfc9(table.Nfc,text,maxInputBytes,maxScalars,cappedWork(maxWork,4194304));
+    if (!normalized.Ok) { return badOrdinary(normalized.Code); }
+    if (normalized.Text.AsBytes().Len()>maxNormalizedBytes) { return badOrdinary("NormalizedByteBudget"); }
+    var work=normalized.Work;
+    const split=Split.SplitQwenNormalizedText(table.Regex,normalized.Text,maxNormalizedBytes,maxScalars,maxPieces,cappedWork(maxWork-work,10000000));
+    if (!split.Ok) { return badOrdinary(split.Code); }
+    work+=split.Work;
+    const output: List<int64> = List.New();
+    if (split.Pieces.Len()==0) { return new QwenOrdinaryIds { Ok:true, Code:"", TokenIds:output, Work:work }; }
+    if (work>=maxWork) { return badOrdinary("WorkBudget"); }
+    const encoded=Bpe.EncodeIndexedByteBpePieces(table.Bpe,split.Pieces,4096,maxNormalizedBytes,maxTokens,maxWork-work);
+    if (!encoded.Ok) { return badOrdinary(encoded.Code); }
+    work+=encoded.Work;
+    for i in 0..encoded.TokenIds.Len() {
+        const id=encoded.TokenIds.Get(i);
+        if (id<0 || id>=151643) { return badOrdinary("BaseTokenId"); }
+        output.Push(id);
+    }
+    return new QwenOrdinaryIds { Ok:true, Code:"", TokenIds:output, Work:work };
+}
+pub fn EncodeQwenOrdinaryText(table: QwenSpeechTokenizer,text: string,maxInputBytes: int32,maxNormalizedBytes: int32,maxScalars: int32,maxPieces: int32,maxTokens: int32,maxWork: int64) -> QwenOrdinaryIds {
+    if (!table.Ok) { return badOrdinary("InvalidTable"); }
+    if (!validBudgets(maxInputBytes,maxNormalizedBytes,maxScalars,maxPieces,maxTokens,maxWork) || text.Len()>maxInputBytes || text.AsBytes().Len()>maxInputBytes) {
+        return badOrdinary("InvalidBudget");
+    }
+    if (containsReserved(text)) { return badOrdinary("ReservedAddedToken"); }
+    return encodeSegment(table,text,maxInputBytes,maxNormalizedBytes,maxScalars,maxPieces,maxTokens,maxWork);
+}
+// Exact role-specific wrappers: tokenize the full ordinary segment
+// "assistant\n"+caller text as one unit; leading whitespace can merge with
+// the role newline. Only the two structural delimiters are inserted as IDs.
+pub fn EncodeQwenSpeechRole(table: QwenSpeechTokenizer,text: string,role: string,maxInputBytes: int32,maxNormalizedBytes: int32,maxScalars: int32,maxPieces: int32,maxTokens: int32,maxWork: int64) -> QwenSpeechRoleIds {
+    if (!table.Ok) { return badRole("InvalidTable"); }
+    if (role!="target" && role!="reference") { return badRole("UnknownRole"); }
+    if (!validBudgets(maxInputBytes,maxNormalizedBytes,maxScalars,maxPieces,maxTokens,maxWork) ||
+        maxInputBytes<10 || text.Len()>maxInputBytes-10 || text.AsBytes().Len()>maxInputBytes-10) { return badRole("InvalidBudget"); }
+    if (containsReserved(text)) { return badRole("ReservedAddedToken"); }
+    var extra=3; var suffix=2;
+    if (role=="target") { extra=6; suffix=5; }
+    if (maxTokens<extra+2) { return badRole("TokenBudget"); }
+    const segment=encodeSegment(table,"assistant\n"+text,maxInputBytes,maxNormalizedBytes,maxScalars,maxPieces,maxTokens-extra,maxWork);
+    if (!segment.Ok) { return badRole(segment.Code); }
+    if (segment.TokenIds.Len()<2 || segment.TokenIds.Get(0)!=77091) { return badRole("RolePrefix"); }
+    const full: List<int64> = List.New(); const content: List<int64> = List.New();
+    full.Push(151644);
+    for i in 0..segment.TokenIds.Len() { full.Push(segment.TokenIds.Get(i)); }
+    full.Push(151645); full.Push(198);
+    if (role=="target") { full.Push(151644); full.Push(77091); full.Push(198); }
+    if (full.Len()>maxTokens || full.Len()<3+suffix) { return badRole("TokenBudget"); }
+    for i in 3..(full.Len()-suffix) { content.Push(full.Get(i)); }
+    return new QwenSpeechRoleIds { Ok:true, Code:"", FullIds:full, ContentIds:content, Work:segment.Work };
+}

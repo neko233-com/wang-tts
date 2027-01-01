@@ -1,0 +1,5 @@
+import "../../src/QwenSpeechTokenizer.wang" as Qwen;
+// External code cannot forge the three fixed-profile owned tables.
+pub fn Forge() -> Qwen.QwenSpeechTokenizer {
+    return new Qwen.QwenSpeechTokenizer {};
+}
