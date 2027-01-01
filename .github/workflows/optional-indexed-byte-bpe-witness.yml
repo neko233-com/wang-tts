@@ -1,0 +1,348 @@
+name: Optional bounded indexed ByteBPE stock witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-wang-tts-direct-witness
+  cancel-in-progress: false
+jobs:
+  local-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - name: Admit exact public workflow and create owned script staging
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/wang-tts
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          python3.12 -I -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["id"]==1520327417 and r["private"] is False and r["default_branch"]=="main"'
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-indexed-byte-bpe-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$owned"
+          test ! -L "$owned"
+      - name: Stage exact worker segment 1
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-indexed-byte-bpe-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test ! -e "$owned/worker.py"
+          cat > "$owned/worker.py" <<'WANG_INDEXED_BYTE_BPE_WORKER_1'
+          import hashlib,json,zipfile,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tarfile,tempfile,time,urllib.parse,urllib.request
+          SOURCE="// Specialized sealed indexed byte-BPE loader and bounded rank merge for explicit\n// caller-NFC/pretokenized UTF-8 pieces. No Unicode normalization or regex here.\nimport JsonWire;\nimport Utf8;\n\n// Sealed key indexes. Slot zero denotes empty; nonzero is key row + 1.\n// Caller cannot forge/mutate backing storage or bypass exact admission.\nclass KeyIndex {\n    private readonly Slots: bytes;\n    private readonly Keys: List<string>;\n    private readonly Values: List<int64>;\n}\npub class IndexedByteBpeTable {\n    private readonly Ok: bool;\n    private readonly Code: string;\n    private readonly TokenIds: KeyIndex;\n    private readonly MergeRanks: KeyIndex;\n    private readonly VocabularyCount: int32;\n    private readonly MergeCount: int32;\n    private readonly TokenIdExclusive: int64;\n}\npub class IndexedByteBpeResult {\n    Ok: bool;\n    Code: string;\n    TokenIds: List<int64>;\n    Work: int64;\n}\nclass VocabularyResult {\n    Ok: bool;\n    Code: string;\n    TokenIds: KeyIndex;\n}\nclass MergeResult {\n    Ok: bool;\n    Code: string;\n    Ranks: KeyIndex;\n}\nfn EmptyIndex() -> KeyIndex {\n    return new KeyIndex { Slots:Bytes.New(0), Keys:List.New(), Values:List.New() };\n}\nfn TableFailure(code: string) -> IndexedByteBpeTable {\n    return new IndexedByteBpeTable { Ok:false, Code:code, TokenIds:EmptyIndex(), MergeRanks:EmptyIndex(), VocabularyCount:0, MergeCount:0, TokenIdExclusive:0 };\n}\nfn VocabFailure(code: string) -> VocabularyResult {\n    return new VocabularyResult { Ok:false, Code:code, TokenIds:EmptyIndex() };\n}\nfn MergeFailure(code: string) -> MergeResult {\n    return new MergeResult { Ok:false, Code:code, Ranks:EmptyIndex() };\n}\npub fn IndexedByteBpeOk(table: IndexedByteBpeTable) -> bool { return table.Ok; }\npub fn IndexedByteBpeCode(table: IndexedByteBpeTable) -> string { return table.Code.AsBytes().AsString(); }\npub fn IndexedByteBpeVocabularyCount(table: IndexedByteBpeTable) -> int32 { return table.VocabularyCount; }\npub fn IndexedByteBpeMergeCount(table: IndexedByteBpeTable) -> int32 { return table.MergeCount; }\npub fn IndexedByteBpeTokenIdExclusive(table: IndexedByteBpeTable) -> int64 { return table.TokenIdExclusive; }\n// Power-of-two slots at <= 1/2 load. This hash is only an index hint:\n// full string equality guards every hit. Signed 64-bit multiply is bounded.\nfn Capacity(entries: int32) -> int32 {\n    var cap=2;\n    while (cap<entries*2) { cap*=2; }\n    return cap;\n}\nfn Home(key: string,capacity: int32) -> int32 {\n    const data=key.AsBytes();\n    var hash:int64=2166136261;\n    for i in 0..data.Len() { hash=(hash*16777619+(data[i] as int64)+1)%4294967291; }\n    hash=(hash+(hash/65536)*2246822519)%4294967291;\n    hash=(hash*1597334677)%4294967291;\n    return (hash%(capacity as int64)) as int32;\n}\nfn Row(slots: bytes,slot: int32) -> int32 {\n    const p=slot*3;\n    return (slots[p] as int32)+(slots[p+1] as int32)*256+(slots[p+2] as int32)*65536;\n}\n// A missing key beyond the bound cannot have been inserted beyond it.\n// Return -1 on exhaustion; insertion always refuses that condition.\nfn Probe(slots: bytes,keys: List<string>,key: string) -> int32 {\n    const cap=slots.Len()/3;\n    if (cap<2) { return -1; }\n    var slot=Home(key,cap);\n    var count=0;\n    while (count<256 && count<cap) {\n        const row=Row(slots,slot);\n        if (row==0 || keys.Get(row-1)==key) { return slot; }\n        slot=(slot+1)%cap; count+=1;\n    }\n    return -1;\n}\nfn Lookup(index: KeyIndex,key: string) -> int64 {\n    const slot=Probe(index.Slots,index.Keys,key);\n    if (slot<0) { return -1; }\n    const row=Row(index.Slots,slot);\n    if (row==0) { return -1; }\n    return index.Values.Get(row-1);\n}\nfn EncodeFailure(code: string) -> IndexedByteBpeResult {\n    return new IndexedByteBpeResult { Ok:false, Code:code, TokenIds:List.New(), Work:0 };\n}\nfn ValidDigest(value: string) -> bool {\n    if (value.Len()!=64) { return false; }\n    const data=value.AsBytes();\n    if (data.Len()!=64) { return false; }\n    for i in 0..64 {\n        const c=data[i];\n        if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }\n    }\n    return true;\n}\nfn RawDigest(data: bytes) -> string {\n    const digits=\"0123456789abcdef\".AsBytes();\n    const encoded=Bytes.New(data.Len()*2);\n    for i in 0..data.Len() { encoded[i*2]=digits[data[i]/16]; encoded[i*2+1]=digits[data[i]%16]; }\n    return Crypto.Sha256Hex(encoded.AsString());\n}\n// GPT2 byte-alphabet bijection: original visible ranges plus absent bytes\n// mapped in ascending order to scalar 256..323.\nfn ByteSymbol(value: int32) -> string {\n    if (value<0 || value>255) { return \"\"; }\n    var point=value;\n    if (value<=32) { point=256+value; }\n    else if (value>=127 && value<=160) { point=289+value-127; }\n    else if (value==173) { point=323; }\n    return Utf8.encode(point).AsString();\n}\nfn AlphabetToken(value: string) -> bool {\n    const data=value.AsBytes();\n    if (data.Len()<1 || data.Len()>4096) { return false; }\n    var offset=0;\n    while (offset<data.Len()) {\n        const scalar=Utf8.read(data,offset);\n        if (scalar.size<1) { return false; }\n        const p=scalar.point;\n        if (!((p>=33 && p<=126) || (p>=161 && p<=172) || (p>=174 && p<=323))) { return false; }\n        offset+=scalar.size;\n    }\n    return true;\n}\nfn Space(value: int32) -> bool { return value==32 || value==9 || value==10 || value==13; }\nfn SkipSpace(data: bytes,index: int32) -> int32 {\n    var p=index;\n    while (p<data.Len() && Space(data[p])) { p+=1; }\n    return p;\n}\n// Quoted token lexical extent only. JsonWire then validates exact escape,\n// Unicode and decoded bounds independently, no object-wide JSON tree.\nfn QuotedEnd(data: bytes,index: int32) -> int32 {\n    if (index>=data.Len() || data[index]!=34) { return -1; }\n    var p=index+1;\n    while (p<data.Len() && p-index<=24577) {\n        const b=data[p];\n        if (b==34) { return p+1; }\n        if (b<32) { return -1; }\n        if (b==92) {\n            p+=1;\n            if (p>=data.Len() || data[p]<32) { return -1; }\n        }\n        p+=1;\n    }\n    return -1;\n}\n// Flat vocab object only, own duplicate key/ID checks. Integer lexical parser\n// rejects fraction/exponent/negative IDs, and no generic 4096-key cap.\nfn ParseVocabulary(data: bytes,maxEntries: int32,idExclusive: int64) -> VocabularyResult {\n    if (!Utf8.valid(data)) { return VocabFailure(\"VocabularyUtf8\"); }\n    const slots=Bytes.New(Capacity(maxEntries)*3);\n    const keys: List<string> = List.New();\n    const values: List<int64> = List.New();\n    const ids=Bytes.New(idExclusive as int32);\n    var p=SkipSpace(data,0);\n    if (p>=data.Len() || data[p]!=123) { return VocabFailure(\"VocabularyObject\"); }\n    p=SkipSpace(data,p+1);\n    if (p>=data.Len() || data[p]==125) { return VocabFailure(\"VocabularyEmpty\"); }\n    while (p<data.Len()) {\n        if (keys.Len()>=maxEntries) { return VocabFailure(\"VocabularyEntryBudget\"); }\n        const end=QuotedEnd(data,p);\n        if (end<0) { return VocabFailure(\"VocabularyKey\"); }\n        const key=JsonWire.decode_string_window(data,p,end-p,24578,4096);\n        if (!key.ok) { return VocabFailure(\"VocabularyKey\"); }\n        const name=key.data.AsString();\n        if (!AlphabetToken(name)) { return VocabFailure(\"VocabularyToken\"); }\n        const slot=Probe(slots,keys,name);\n        if (slot<0) { return VocabFailure(\"VocabularyProbeBudget\"); }\n        if (Row(slots,slot)!=0) { return VocabFailure(\"VocabularyToken\"); }\n        p=SkipSpace(data,end);\n        if (p>=data.Len() || data[p]!=58) { return VocabFailure(\"VocabularyColon\"); }\n        p=SkipSpace(data,p+1);\n        if (p>=data.Len() || data[p]==45) { return VocabFailure(\"VocabularyId\"); }\n        const start=p;\n        while (p<data.Len() && data[p]>=48 && data[p]<=57) { p+=1; }\n        const parsed=JsonWire.read_i64_window(data,start,p-start);\n        if (!parsed.ok || parsed.value<0 || parsed.value>=idExclusive || ids[parsed.value as int32]!=0) { return VocabFailure(\"VocabularyId\"); }\n        keys.Push(name); values.Push(parsed.value);\n        ids[parsed.value as int32]=1;\n        const row=keys.Len(); const pslot=slot*3;\n        slots[pslot]=(row%256);\n        slots[pslot+1]=((row/256)%256);\n        slots[pslot+2]=((row/65536)%256);\n        p=SkipSpace(data,p);\n        if (p>=data.Len()) { return VocabFailure(\"VocabularyObject\"); }\n        if (data[p]==125) {\n            p=SkipSpace(data,p+1);\n            if (p!=data.Len()) { return VocabFailure(\"VocabularyTrailing\"); }\n            const index=new KeyIndex { Slots:slots, Keys:keys, Values:values };\n            for i in 0..256 { if (Lookup(index,ByteSymbol(i))<0) { return VocabFailure(\"MissingByteSymbol\"); } }\n            return new VocabularyResult { Ok:true, Code:\"\", TokenIds:index };\n        }\n        if (data[p]!=44) { return VocabFailure(\"VocabularyComma\"); }\n        p=SkipSpace(data,p+1);\n    }\n    return VocabFailure(\"VocabularyObject\");\n}\nfn PairKey(left: string,right: string) -> string { return left+\"\\t\"+right; }\n// Strict source-ordered two-token lines. LF/CRLF; only optional exact version\n// header in first line and no empty interior lines. Every merged token must\n// exist in the already validated byte-alphabet vocabulary.\nfn ParseMerges(data: bytes,tokens: KeyIndex,maxMerges: int32) -> MergeResult {\n    if (!Utf8.valid(data)) { return MergeFailure(\"MergesUtf8\"); }\n    const slots=Bytes.New(Capacity(maxMerges)*3);\n    const keys: List<string> = List.New();\n    const values: List<int64> = List.New();\n    var p=0; var line=0;\n    while (p<data.Len()) {\n        const start=p;\n        while (p<data.Len() && data[p]!=10) { p+=1; }\n        var end=p;\n        if (end>start && data[end-1]==13 && p<data.Len()) { end-=1; }\n        if (end<=start || end-start>8193) { return MergeFailure(\"MergeLine\"); }\n        const text=data.Slice(start,end).AsString();\n        if (!(line==0 && text==\"#version: 0.2\")) {\n            if (keys.Len()>=maxMerges) { return MergeFailure(\"MergeEntryBudget\"); }\n            var separator: int32=-1;\n            for i in start..end {\n                if (data[i]==32) {\n                    if (separator>=0) { return MergeFailure(\"MergePair\"); }\n                    separator=i;\n                } else if (data[i]==9 || data[i]==13) { return MergeFailure(\"MergePair\"); }\n            }\n            if (separator<=start || separator>=end-1) { return MergeFailure(\"MergePair\"); }\n            const left=data.Slice(start,separator).AsString();\n            const right=data.Slice(separator+1,end).AsString();\n            if (Lookup(tokens,left)<0 || Lookup(tokens,right)<0 || Lookup(tokens,left+right)<0) { return MergeFailure(\"MergeToken\"); }\n            const key=PairKey(left,right);\n            const slot=Probe(slots,keys,key);\n            if (slot<0) { return MergeFailure(\"MergeProbeBudget\"); }\n            if (Row(slots,slot)!=0) { return MergeFailure(\"DuplicateMerge\"); }\n            values.Push(keys.Len() as int64); keys.Push(key);\n            const row=keys.Len(); const pslot=slot*3;\n            slots[pslot]=(row%256);\n            slots[pslot+1]=((row/256)%256);\n            slots[pslot+2]=((row/65536)%256);\n        }\n        line+=1;\n        if (p<data.Len()) { p+=1; }\n    }\n    return new MergeResult { Ok:true, Code:\"\", Ranks:new KeyIndex { Slots:slots, Keys:keys, Values:values } };\n}\n// Caller supplies exact raw byte digests. Bounded input and table entries;\n// no model artifacts fetched, no raw tokenizer config interpreted.\npub fn LoadIndexedByteBpe(vocab: bytes,merges: bytes,expectedVocabSha256: string,expectedMergesSha256: string,\n    maxEntries: int32,maxMerges: int32,tokenIdExclusive: int64) -> IndexedByteBpeTable {\n    if (vocab.Len()<2 || vocab.Len()>8388608 || merges.Len()>8388608 || maxEntries<256 || maxEntries>262144 ||\n        maxMerges<0 || maxMerges>262144 || tokenIdExclusive<256 || tokenIdExclusive>1048576 ||\n        !ValidDigest(expectedVocabSha256) || !ValidDigest(expectedMergesSha256)) { return TableFailure(\"InvalidTableExpectation\"); }\n    if (RawDigest(vocab)!=expectedVocabSha256 || RawDigest(merges)!=expectedMergesSha256) { return TableFailure(\"TableIdentityMismatch\"); }\n    const parsed=ParseVocabulary(vocab,maxEntries,tokenIdExclusive);\n    if (!parsed.Ok) { return TableFailure(parsed.Code); }\n    const ranked=ParseMerges(merges,parsed.TokenIds,maxMerges);\n    if (!ranked.Ok) { return TableFailure(ranked.Code); }\n    return new IndexedByteBpeTable { Ok:true, Code:\"\", TokenIds:parsed.TokenIds, MergeRanks:ranked.Ranks,\n        VocabularyCount:parsed.TokenIds.Keys.Len(), MergeCount:ranked.Ranks.Keys.Len(), TokenIdExclusive:tokenIdExclusive };\n}\n// Reference rank merge: find globally earliest pair rank, merge all\n// non-overlapping occurrences left-to-right, then recompute. Caller pieces\n// are independent; never merge across boundaries. Work counts pair checks\n// and visited merge symbols under an explicit bound.\nfn EncodePiece(table: IndexedByteBpeTable,data: bytes,workCap: int64,tokenCap: int32) -> IndexedByteBpeResult {\n    var symbols: List<string> = List.New();\n    for i in 0..data.Len() { symbols.Push(ByteSymbol(data[i] as int32)); }\n    var work: int64=0;\n    while (symbols.Len()>1) {\n        var found=false; var rank=0; var left=\"\"; var right=\"\";\n        for i in 0..(symbols.Len()-1) {\n            if (work>=workCap) { return EncodeFailure(\"WorkBudget\"); }\n            work+=1;\n            const a=symbols.Get(i); const b=symbols.Get(i+1); const key=PairKey(a,b);\n            const candidate=Lookup(table.MergeRanks,key);\n            if (candidate>=0) {\n                if (candidate>=table.MergeCount) { return EncodeFailure(\"InvalidTableRank\"); }\n                if (!found || candidate<rank) { found=true; rank=candidate as int32; left=a; right=b; }\n            }\n        }\n        if (!found) { break; }\n        const combined=left+right;\n        if (Lookup(table.TokenIds,combined)<0) { return EncodeFailure(\"MergeToken\"); }\n        const next: List<string> = List.New();\n        var i=0;\n        while (i<symbols.Len()) {\n            if (work>=workCap) { return EncodeFailure(\"WorkBudget\"); }\n            work+=1;\n            if (i+1<symbols.Len() && symbols.Get(i)==left && symbols.Get(i+1)==right) { next.Push(combined); i+=2; }\n            else { next.Push(symbols.Get(i)); i+=1; }\n        }\n        symbols=next;\n    }\n    if (symbols.Len()>tokenCap) { return EncodeFailure(\"TokenBudget\"); }\n    const output: List<int64> = List.New();\n    for i in 0..symbols.Len() {\n        const symbol=symbols.Get(i);\n        const id=Lookup(table.TokenIds,symbol);\n        if (id<0) { return EncodeFailure(\"UnknownToken\"); }\n        if (id>=table.TokenIdExclusive) { return EncodeFailure(\"InvalidTokenId\"); }\n        output.Push(id);\n    }\n    return new IndexedByteBpeResult { Ok:true, Code:\"\", TokenIds:output, Work:work };\n}\n// NFC and exact Qwen2 Unicode pretokenization belong to the caller in this\n// foundation. No added-special-token interpretation, no implicit normalization.\npub fn EncodeIndexedByteBpePieces(table: IndexedByteBpeTable,pieces: List<string>,maxPieceBytes: int32,maxTotalBytes: int32,maxTokens: int32,maxWork: int64) -> IndexedByteBpeResult {\n    if (!table.Ok || table.VocabularyCount<256 || table.VocabularyCount>262144 ||\n        table.MergeCount<0 || table.MergeCount>262144 || table.TokenIdExclusive<256 || table.TokenIdExclusive>1048576 ||\n        table.TokenIds.Keys.Len()!=table.VocabularyCount || table.MergeRanks.Keys.Len()!=table.MergeCount) { return EncodeFailure(\"InvalidTable\"); }\n    if (pieces.Len()<1 || pieces.Len()>4096 || maxPieceBytes<1 || maxPieceBytes>4096 || maxTotalBytes<1 ||\n        maxTotalBytes>1048576 || maxTokens<1 || maxTokens>1048576 || maxWork<1 || maxWork>16777216) { return EncodeFailure(\"InvalidEncodeBudget\"); }\n    const output: List<int64> = List.New(); var total=0; var work: int64=0;\n    for i in 0..pieces.Len() {\n        const piece=pieces.Get(i);\n        if (piece.Len()<1 || piece.Len()>maxPieceBytes) { return EncodeFailure(\"PieceByteBudget\"); }\n        const data=piece.AsBytes();\n        if (data.Len()<1 || data.Len()>maxPieceBytes || !Utf8.valid(data)) { return EncodeFailure(\"PieceByteBudget\"); }\n        if (data.Len()>maxTotalBytes-total) { return EncodeFailure(\"TotalByteBudget\"); }\n        total+=data.Len();\n        const encoded=EncodePiece(table,data,maxWork-work,maxTokens-output.Len());\n        if (!encoded.Ok) { return EncodeFailure(encoded.Code); }\n        work+=encoded.Work;\n        for j in 0..encoded.TokenIds.Len() { output.Push(encoded.TokenIds.Get(j)); }\n    }\n    return new IndexedByteBpeResult { Ok:true, Code:\"\", TokenIds:output, Work:work };\n}\n"
+          WANG_INDEXED_BYTE_BPE_WORKER_1
+      - name: Stage exact worker segment 2
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-indexed-byte-bpe-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_INDEXED_BYTE_BPE_WORKER_2'
+          TEST="import \"../src/ByteBpe.wang\" as Bpe;\nimport \"../src/IndexedByteBpe.wang\" as Indexed;\nimport JsonWire;\nfn Quote(value: string) -> string {\n    const b=value.AsBytes();\n    const result=JsonWire.quote_string_window(b,0,b.Len(),4096,8192);\n    Assert(result.ok); return result.data.AsString();\n}\nfn Vocabulary(mode: int32) -> bytes {\n    var text=r#\"{\"#; var first=true;\n    for i in 0..256 {\n        if (!(mode==3 && i==0)) {\n            if (!first) { text+=\",\"; } first=false;\n            text+=Quote(Bpe.ByteSymbol(i))+\":\"+ToString(i);\n        }\n    }\n    const extra: List<string> = List.New();\n    extra.Push(\"ä¸\"); extra.Push(\"ä¸Ń\"); extra.Push(\"æĸ\"); extra.Push(\"æĸĩ\");\n    extra.Push(\"ä¸Ńæĸĩ\"); extra.Push(\"ab\"); extra.Push(\"abab\"); extra.Push(\"Ġa\");\n    for i in 0..extra.Len() { text+=\",\"+Quote(extra.Get(i))+\":\"+ToString(256+i); }\n    if (mode==1) { text+=r#\",\"\\u0061\":999\"#; }\n    if (mode==2) { text+=r#\",\"zz\":97\"#; }\n    if (mode==4) { text+=r#\",\"zz\":1.0\"#; }\n    return (text+r#\"}\"#).AsBytes();\n}\nfn Merges() -> bytes { return \"#version: 0.2\\r\\nä ¸\\r\\nä¸ Ń\\r\\næ ĸ\\r\\næĸ ĩ\\r\\nä¸Ń æĸĩ\\r\\na b\\r\\nab ab\\r\\nĠ a\\r\\n\".AsBytes(); }\nfn RawDigest(data: bytes) -> string {\n    const digits=\"0123456789abcdef\".AsBytes(); const hex=Bytes.New(data.Len()*2);\n    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }\n    return Crypto.Sha256Hex(hex.AsString());\n}\nfn Model() -> Indexed.IndexedByteBpeTable {\n    const vocab=Vocabulary(0); const merges=Merges();\n    AssertEq(vocab.Len(),2200); AssertEq(merges.Len(),80);\n    return Indexed.LoadIndexedByteBpe(vocab,merges,\"86f0ed44dc79d38ddd28f9e397aed3dd530df964d01feefb7b96b606595eab31\",\n        \"1c6b138a048626e0481fbb4f031f90ad9f475cde06bbf640973f3d9b560c1f8c\",264,8,264);\n}\nfn Pieces() -> List<string> {\n    const p: List<string> = List.New(); p.Push(\"中文\"); p.Push(\"abab\"); p.Push(\" a\"); p.Push(\"\\n\"); return p;\n}\n@Test\nfn ExactIndexedRankMergesAndCollisionParity() {\n    AssertEq(Bpe.ByteSymbol(0),\"Ā\"); AssertEq(Bpe.ByteSymbol(32),\"Ġ\"); AssertEq(Bpe.ByteSymbol(33),\"!\");\n    AssertEq(Bpe.ByteSymbol(127),\"ġ\"); AssertEq(Bpe.ByteSymbol(160),\"ł\"); AssertEq(Bpe.ByteSymbol(173),\"Ń\");\n    AssertEq(Bpe.ByteSymbol(255),\"ÿ\"); AssertEq(Bpe.ByteSymbol(256),\"\");\n    const model=Model();\n    Assert(Indexed.IndexedByteBpeOk(model)); AssertEq(Indexed.IndexedByteBpeVocabularyCount(model),264); AssertEq(Indexed.IndexedByteBpeMergeCount(model),8);\n    const result=Indexed.EncodeIndexedByteBpePieces(model,Pieces(),16,32,4,39);\n    Assert(result.Ok); AssertEq(result.TokenIds.Len(),4); AssertEq(result.Work,39);\n    AssertEq(result.TokenIds.Get(0),260); AssertEq(result.TokenIds.Get(1),262); AssertEq(result.TokenIds.Get(2),263); AssertEq(result.TokenIds.Get(3),10);\n    // Raw byte 0 and ASCII n have the same home slot 986 at capacity1024.\n    // Exact key comparison distinguishes them after the collision.\n    const collision: List<string> = List.New(); collision.Push(Bytes.New(1).AsString()); collision.Push(\"n\");\n    const c=Indexed.EncodeIndexedByteBpePieces(model,collision,2,2,2,1);\n    Assert(c.Ok); AssertEq(c.TokenIds.Len(),2); AssertEq(c.TokenIds.Get(0),0); AssertEq(c.TokenIds.Get(1),110); AssertEq(c.Work,0);\n    const vocab=Vocabulary(0); const merges=Merges();\n    const old=Bpe.LoadByteBpe(vocab,merges,RawDigest(vocab),RawDigest(merges),264,8,264);\n    Assert(old.Ok);\n    const prior=Bpe.EncodeByteBpePieces(old,Pieces(),16,32,4,39);\n    Assert(prior.Ok); AssertEq(prior.Work,result.Work);\n    for i in 0..4 { AssertEq(prior.TokenIds.Get(i),result.TokenIds.Get(i)); }\n}\n@Test\nfn IndexedPieceBoundariesAndAtomicBudgetRefusal() {\n    const model=Model(); Assert(Indexed.IndexedByteBpeOk(model));\n    const pieces: List<string> = List.New(); pieces.Push(\"中\"); pieces.Push(\"文\"); pieces.Push(\"a\"); pieces.Push(\"b\");\n    const result=Indexed.EncodeIndexedByteBpePieces(model,pieces,16,32,4,12);\n    Assert(result.Ok); AssertEq(result.TokenIds.Get(0),257); AssertEq(result.TokenIds.Get(1),259);\n    AssertEq(result.TokenIds.Get(2),97); AssertEq(result.TokenIds.Get(3),98);\n    AssertEq(result.Work,12);\n    const low=Indexed.EncodeIndexedByteBpePieces(model,Pieces(),16,32,4,38);\n    Assert(!low.Ok); AssertEq(low.Code,\"WorkBudget\"); AssertEq(low.TokenIds.Len(),0);\n    const short=Indexed.EncodeIndexedByteBpePieces(model,Pieces(),16,32,3,39);\n    Assert(!short.Ok); AssertEq(short.Code,\"TokenBudget\"); AssertEq(short.TokenIds.Len(),0);\n    AssertEq(Indexed.EncodeIndexedByteBpePieces(model,Pieces(),5,32,4,39).Code,\"PieceByteBudget\");\n    AssertEq(Indexed.EncodeIndexedByteBpePieces(model,Pieces(),16,12,4,39).Code,\"TotalByteBudget\");\n}\n@Test\nfn IndexedFlatParserRefusesDuplicateIdsKeysAndMalformedMerges() {\n    const merges=Merges(); const mergeHash=RawDigest(merges);\n    const a=Vocabulary(1);\n    AssertEq(Indexed.IndexedByteBpeCode(Indexed.LoadIndexedByteBpe(a,merges,RawDigest(a),mergeHash,265,8,264)),\"VocabularyToken\");\n    const b=Vocabulary(2);\n    AssertEq(Indexed.IndexedByteBpeCode(Indexed.LoadIndexedByteBpe(b,merges,RawDigest(b),mergeHash,265,8,264)),\"VocabularyId\");\n    const c=Vocabulary(3);\n    AssertEq(Indexed.IndexedByteBpeCode(Indexed.LoadIndexedByteBpe(c,merges,RawDigest(c),mergeHash,264,8,264)),\"MissingByteSymbol\");\n    const d=Vocabulary(4);\n    Assert(!Indexed.IndexedByteBpeOk(Indexed.LoadIndexedByteBpe(d,merges,RawDigest(d),mergeHash,265,8,264)));\n    const vocab=Vocabulary(0); const vocabHash=RawDigest(vocab);\n    const duplicated=(merges.AsString()+\"a b\\n\").AsBytes();\n    AssertEq(Indexed.IndexedByteBpeCode(Indexed.LoadIndexedByteBpe(vocab,duplicated,vocabHash,RawDigest(duplicated),264,9,264)),\"DuplicateMerge\");\n    const loneCr=\"a b\\r\".AsBytes();\n    AssertEq(Indexed.IndexedByteBpeCode(Indexed.LoadIndexedByteBpe(vocab,loneCr,vocabHash,RawDigest(loneCr),264,8,264)),\"MergePair\");\n    AssertEq(Indexed.IndexedByteBpeCode(Indexed.LoadIndexedByteBpe(vocab,merges,\"0000000000000000000000000000000000000000000000000000000000000000\",mergeHash,264,8,264)),\"TableIdentityMismatch\");\n}\n\n@Test\nfn IndexedProbeBudgetRefusesAtomic() {\n    // Independently generated 257 distinct ASCII tokens, each home slot1320\n    // at capacity2048. A complete insertion cannot fit the 256-slot bound.\n    const colliders=\"z00n5,z018c,z021o,z02li,z03jk,z088v,z08sp,z09fg,z0a6d,z0bjj,z0dw9,z0fzc,z0g8u,z0gyv,z0idh,z0k06,z0kq7,z0m4q,z0mta,z0n2s,z0nmm,z0qm3,z0tii,z0ubu,z0xyb,z0y7t,z0yrn,z0zee,z10jk,z14zd,z15yw,z16fg,z17di,z18s6,z19q8,z1ch2,z1e6w,z1ewx,z1fdh,z1hq7,z1io9,z1j9g,z1jta,z1k2s,z1kst,z1ok5,z1p5c,z1tv0,z1vxu,z1wee,z1xcg,z1z72,z21h3,z222a,z22yw,z23wy,z24di,z2684,z26q8,z29su,z2af4,z2b0b,z2bwx,z2dbj,z2fo9,z2g9g,z2gb0,z2gzh,z2h8z,z2hst,z2iqv,z2l21,z2lk5,z2m5c,z2n3e,z2ogk,z2omr,z2tvw,z2ucg,z2vbz,z2w72,z2z3h,z2zrs,z300c,z30wy,z31jp,z3384,z3466,z359h,z35b1,z35zi,z36su,z3ahq,z3c65,z3db0,z3dzh,z3exj,z3fqv,z3gdm,z3i21,z3j03,z3k3e,z3ktf,z3l2x,z3lmr,z3mkt,z3o98,z3oz9,z3pe3,z3qvw,z3rin,z3u54,z3wrs,z3xpu,z4166,z42b1,z42zi,z44qw,z45dn,z4722,z4804,z48ve,z49tg,z4a47,z4bxj,z4cka,z4ebo,z4g03,z4htf,z4i2x,z4irh,z4j0z,z4jkt,z4lz9,z4pgp,z4rv5,z4twi,z4u7q,z4upu,z4vcl,z4x10,z50xk,z51kb,z52dn,z53bp,z5504,z55q5,z56tg,z572y,z57sz,z5aic,z5bbo,z5f7n,z5frh,z5g0z,z5lnd,z5mgp,z5p36,z5pt7,z5r7q,z5s5s,z5scl,z5tan,z5vp3,z5x3m,z5y1o,z5yjs,z60bp,z62q5,z63o7,z649e,z6bo6,z6c9d,z6cxo,z6h08,z6hk2,z6ind,z6j3b,z6jlf,z6ker,z6mt7,z6owa,z6p5s,z6phb,z6qan,z6s59,z6sp3,z6tn5,z6u8c,z6v1o,z6vrp,z6zj1,z70o7,z719e,z71xp,z728x,z7609,z76k3,z775a,z783c,z78mx,z7a7f,z7avq,z7bca,z7ek2,z7fi4,z7g3b,z7glf,z7hky,z7kr9,z7le0,z7mvt,z7qn5,z7r8c,z7tpr,z7wj1,z7xh3,z7y2a,z7yyw,z7zfg,z7zln,z80cb,z8309,z83k3,z853c,z862v,z86kz,z8ci4,z8eky,z8ie0,z8jc2,z8lew,z8p6e,z8pwf,z8q5x,z8qpr,z8uh3,z8v2a,z8vsb,z8w1t,z8wln,z8xez,z91i5,z929j,z92td,z932v,z940x,z97e1,z9b7k,z9c0w,z9gc2,z9hna,z9jcy,z9mwf,z9n5x,z9o3z,z9ont\".Split(\",\");\n    AssertEq(colliders.Len(),257);\n    var text=r#\"{\"#;\n    for i in 0..256 {\n        if (i>0) { text+=\",\"; }\n        text+=Quote(Bpe.ByteSymbol(i))+\":\"+ToString(i);\n    }\n    for i in 0..colliders.Len() { text+=\",\"+Quote(colliders.Get(i))+\":\"+ToString(256+i); }\n    const vocab=(text+r#\"}\"#).AsBytes();\n    const table=Indexed.LoadIndexedByteBpe(vocab,b\"\",RawDigest(vocab),RawDigest(b\"\"),513,0,513);\n    Assert(!Indexed.IndexedByteBpeOk(table));\n    AssertEq(Indexed.IndexedByteBpeCode(table),\"VocabularyProbeBudget\");\n    AssertEq(Indexed.IndexedByteBpeVocabularyCount(table),0);\n    AssertEq(Indexed.IndexedByteBpeMergeCount(table),0);\n    const failed=Indexed.EncodeIndexedByteBpePieces(table,Pieces(),16,32,4,39);\n    Assert(!failed.Ok); AssertEq(failed.Code,\"InvalidTable\"); AssertEq(failed.TokenIds.Len(),0);\n}\n"
+          WANG_INDEXED_BYTE_BPE_WORKER_2
+      - name: Stage exact worker segment 3
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-indexed-byte-bpe-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_INDEXED_BYTE_BPE_WORKER_3'
+          NEGATIVE="import \"../../src/IndexedByteBpe.wang\" as Indexed;\n// Outside code cannot construct the sealed owned table.\npub fn Forge() -> Indexed.IndexedByteBpeTable {\n    return new Indexed.IndexedByteBpeTable {};\n}\n"
+          SOURCE_SHA="b104111a40d9605ba7f7eddffb3fd6a6f8397ca1fe18d6b6364eb2ca34c3d505"
+          TEST_SHA="c607c8038d8043210a81002cccfc9d2ac2cba1463262dc3418019f7c931320d7"
+          NEGATIVE_SHA="51cd26ea5391d19dcb8643c08215fe4f5329b4437c9aa8c544f9218e9032b232"
+          RELEASE="https://github.com/neko233-com/wang-lang/releases/download/v1.1.0/"
+          ARCHIVE="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          ARCHIVE_BYTES=38791382
+          ARCHIVE_SHA="9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"
+          ARCHIVE_TERMINAL="/github-production-release-asset/1485867597/ca795d37-1043-40b7-9e35-e00923f9d99c"
+          PACKAGE_RECEIPT="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          PACKAGE_RECEIPT_SHA="5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b"
+          PACKAGE_RECEIPT_TERMINAL="/github-production-release-asset/1485867597/ecf4b26d-ae16-453c-ac6b-eaad1aa48b28"
+          BINARY_SHA="63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"
+          BINARY_BYTES=110468080
+          NAMES={"ExactIndexedRankMergesAndCollisionParity","IndexedPieceBoundariesAndAtomicBudgetRefusal","IndexedFlatParserRefusesDuplicateIdsKeysAndMalformedMerges","IndexedProbeBudgetRefusesAtomic"}
+          GIB=1024**3
+          DISK_CAP=512*1024**2
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/wang-tts" and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-indexed-byte-bpe-witness.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-indexed-bpe-stock-",dir=runner_temp))
+          project=root/"project";project.mkdir()
+          receipt={"format":"wang-tts-indexed-byte-bpe-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"source_sha256":SOURCE_SHA,"test_sha256":TEST_SHA,"negative_sha256":NEGATIVE_SHA,"toolchain":"official Wang 1.1.0 stock CWANG=0 Linux x64","scope":"Only four small indexed ByteBPE fixtures in Source/WBC/native including old generic parity, exact collision and duplicate/probe refusal, exact external construction negative; no full tokenizer assets/model/weights/network runtime claim","commands":[],"modes":{},"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","CWANG":"0","XDG_CACHE_HOME":str(root/"cache"),"XDG_CONFIG_HOME":str(root/"config")}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+          WANG_INDEXED_BYTE_BPE_WORKER_3
+      - name: Stage exact worker segment 4
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-indexed-byte-bpe-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_INDEXED_BYTE_BPE_WORKER_4'
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000),"stdout_excerpt":bytes(buf[0][:4096]).decode("utf-8","replace").replace(str(root),"<owned>"),"stderr_excerpt":bytes(buf[1][:4096]).decode("utf-8","replace").replace(str(root),"<owned>")})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,path):self.path=path;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1;u=urllib.parse.urlsplit(newurl)
+                  need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="github.com" and u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.path==self.path and not u.username and not u.password and u.port in (None,443),"release-redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(name,n,digest,terminal):
+              receipt["stage"]="acquire-"+name
+              redirect=Redirect(terminal);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              dest=root/name;h=hashlib.sha256();total=0;deadline=time.monotonic()+90
+              with opener.open(urllib.request.Request(RELEASE+name,headers={"User-Agent":"wang-tts-stock-nfc-witness/1","Accept-Encoding":"identity"}),timeout=20) as r,dest.open("xb") as f:
+                  u=urllib.parse.urlsplit(r.url);need(r.status==200 and redirect.count==1 and u.hostname=="release-assets.githubusercontent.com" and u.path==terminal and r.headers.get("Content-Length")==str(n),"release-terminal")
+                  while True:
+                      need(time.monotonic()<deadline,"release-deadline")
+                      data=r.read(min(1024*1024,n-total+1))
+                      if not data:break
+                      total+=len(data);need(total<=n,"release-extent");h.update(data);f.write(data)
+              need(total==n and h.hexdigest()==digest,"release-integrity");disk()
+              return dest
+          class NoPublicRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  raise Refusal("public-unexpected-redirect")
+          def acquire_public(label,url,path,n,digest):
+              receipt["stage"]=label
+              u=urllib.parse.urlsplit(url);need(u.scheme=="https" and u.hostname=="raw.githubusercontent.com" and not u.username and not u.password and u.port in (None,443),"public-origin")
+              opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoPublicRedirect())
+              h=hashlib.sha256();total=0;deadline=time.monotonic()+60
+              with opener.open(urllib.request.Request(url,headers={"User-Agent":"wang-tts-regex-witness/1","Accept-Encoding":"identity"}),timeout=15) as r,path.open("xb") as out:
+                  need(r.status==200 and r.url==url and r.headers.get("Content-Length") in (None,str(n)) and r.headers.get("Content-Encoding") in (None,"identity"),"public-response")
+                  while True:
+                      need(time.monotonic()<deadline,"public-deadline")
+                      raw=r.read(min(65536,n-total+1))
+                      if not raw:break
+                      total+=len(raw);need(total<=n,"public-extent");h.update(raw);out.write(raw)
+              need(total==n and h.hexdigest()==digest,"public-integrity");disk()
+              receipt.setdefault("public",{})[label]={"bytes":total,"sha256":h.hexdigest()}
+          def extract_wang(archive):
+              dest=root/"wang";selected=0;expanded=0
+              with tarfile.open(archive,"r:gz") as tar:
+                  for entry in tar:
+                      p=pathlib.PurePosixPath(entry.name)
+                      need(not p.is_absolute() and ".." not in p.parts and (entry.isfile() or entry.isdir()),"archive-member")
+                      if entry.isfile():expanded+=entry.size;need(expanded<=256*1024**2,"archive-expanded-cap")
+                      if p.name=="wang" and entry.isfile():
+                          selected+=1;need(selected==1 and entry.size==BINARY_BYTES,"binary-extent")
+                          h=hashlib.sha256();total=0
+                          with tar.extractfile(entry) as stream,dest.open("xb") as out:
+                              while True:
+                                  data=stream.read(1024*1024)
+                                  if not data:break
+                                  total+=len(data);need(total<=BINARY_BYTES,"binary-extent");h.update(data);out.write(data)
+                          need(total==BINARY_BYTES and h.hexdigest()==BINARY_SHA,"binary-integrity")
+              need(selected==1,"binary-identity")
+              with dest.open("rb") as f:header=f.read(20)
+              need(header[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",header,18)[0]==62,"binary-architecture")
+              dest.chmod(0o700);disk();return dest
+          def private_refusal(status,stdout,row):
+              need(status==1 and stdout==b"" and 0<row["stderr_bytes"]<=4096,"private-construction-exit")
+              def unique_pairs(pairs):
+                  value={}
+                  for key,item in pairs:
+                      need(key not in value,"private-diagnostic-duplicate")
+                      value[key]=item
+                  return value
+              need("\ufffd" not in row["stderr_excerpt"],"private-diagnostic-utf8")
+              lines=row["stderr_excerpt"].splitlines()
+              need(1<=len(lines)<=4 and all(line for line in lines),"private-diagnostic-count")
+              diagnostics=[json.loads(line,object_pairs_hook=unique_pairs) for line in lines]
+              for diagnostic in diagnostics:
+                  need(type(diagnostic) is dict and diagnostic.get("severity")=="error" and diagnostic.get("code")=="E_PRIVATE_FIELD_SCOPE","private-diagnostic-code")
+                  file=diagnostic.get("file")
+                  need(type(file) is str and (file=="tests/fixtures/IndexedByteBpeForgedTable.wang" or file.endswith("/tests/fixtures/IndexedByteBpeForgedTable.wang")) and diagnostic.get("line")==4,"private-diagnostic-location")
+              return {"exit":status,"diagnostic":"E_PRIVATE_FIELD_SCOPE","count":len(diagnostics),"actual_jsonl":True}
+          def machine_result(raw,mode,names):
+              def unique_pairs(pairs):
+                  value={}
+                  for key,item in pairs:
+                      need(key not in value,"machine-duplicate-key")
+                      value[key]=item
+                  return value
+              def invalid_constant(value):
+                  need(False,"machine-json-constant")
+              d=json.loads(raw.decode("utf8",errors="strict"),object_pairs_hook=unique_pairs,parse_constant=invalid_constant)
+              need(type(d) is dict and d.get("format")=="wang-tests-result/1" and d.get("ok") is True and d.get("scope")==("executed-vm-tests" if mode=="Source" else "executed-wbc-tests") and d.get("diagnostics")==[],"machine-mode")
+              counts=d.get("counts")
+              expected={"files":1,"passed":len(names),"failed":0,"skipped":0,"unsupported":0,"total":len(names)}
+              need(type(counts) is dict and counts==expected and all(type(v) is int for v in counts.values()),"machine-counts")
+              files=d.get("files")
+              need(type(files) is list and len(files)==1 and type(files[0]) is dict,"machine-files")
+              file=files[0];file_counts=file.get("counts")
+              need(file.get("status")=="pass" and file.get("diagnostics")==[] and file.get("excluded")==[] and type(file_counts) is dict and file_counts=={k:v for k,v in expected.items() if k!="files"} and all(type(v) is int for v in file_counts.values()),"machine-file")
+              rows=file.get("cases")
+              need(type(rows) is list and len(rows)==len(names) and all(type(r) is dict and type(r.get("name")) is str and r.get("status")=="pass" and r.get("diagnostics")==[] and r.get("output")=="" and r.get("skip_reason") is None for r in rows) and {r["name"] for r in rows}==names,"machine-cases")
+              return {"scope":d["scope"],"counts":counts,"cases":sorted(r["name"] for r in rows)}
+          MARKS=("01-read-start","02-read-end","03-config-refusal-start","04-config-refusal-end","05-factory-start","06-factory-return","07-encode-start","08-encode-end","09-controls-end")
+          try:
+              need(shutil.disk_usage(root).free>=2*GIB,"free-scratch")
+              need(sha(SOURCE.encode())==SOURCE_SHA and sha(TEST.encode())==TEST_SHA and sha(NEGATIVE.encode())==NEGATIVE_SHA,"candidate-integrity")
+              (project/"src").mkdir();(project/"tests").mkdir();(project/"tests/fixtures").mkdir()
+              (project/"src/IndexedByteBpe.wang").write_bytes(SOURCE.encode())
+              testfile=project/"tests/IndexedByteBpe.test.wang";testfile.write_bytes(TEST.encode())
+              forged=project/"tests/fixtures/IndexedByteBpeForgedTable.wang";forged.write_bytes(NEGATIVE.encode())
+              acquire_public("retained-ByteBpe.wang","https://raw.githubusercontent.com/neko233-com/wang-tts/0d591609c818a914589cfc1ee106b95986211392/src/ByteBpe.wang",project/"src/ByteBpe.wang",13009,"c0427ab453ba11e1085735b859193a9354d0f9126bf4f06a8506f557d31b79bc")
+              old=(project/"src/ByteBpe.wang").read_bytes();need(hashlib.sha1(b"blob "+str(len(old)).encode()+b"\0"+old).hexdigest()=="530f1bead9e6b6db61ec2334a4a5f97bf98377e4","generic-source-identity")
+              meta=acquire(PACKAGE_RECEIPT,2380,PACKAGE_RECEIPT_SHA,PACKAGE_RECEIPT_TERMINAL)
+              package=json.loads(meta.read_bytes())
+              need(package["version"]=="1.1.0" and package["cwang"]=="0" and package["target"]=="x86_64-unknown-linux-musl" and package["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and package["archive"]["bytes"]==ARCHIVE_BYTES and package["archive"]["sha256"]==ARCHIVE_SHA and package["payload"]["wang"]["bytes"]==BINARY_BYTES and package["payload"]["wang"]["sha256"]==BINARY_SHA,"official-release-receipt")
+              receipt["release"]={"source":package["source_commit"],"archive_sha256":ARCHIVE_SHA,"archive_bytes":ARCHIVE_BYTES,"receipt_sha256":PACKAGE_RECEIPT_SHA,"binary_sha256":BINARY_SHA,"binary_bytes":BINARY_BYTES}
+              archive=acquire(ARCHIVE,ARCHIVE_BYTES,ARCHIVE_SHA,ARCHIVE_TERMINAL)
+              wang=extract_wang(archive)
+              version,_=run("version",[wang,"--version"],15)
+              need(version==b"wang 1.1.0\n" and receipt["commands"][-1]["stderr_bytes"]==0,"stock-version")
+              strict,_=run("strict-check",[wang,"check",testfile,"--ownership"],45)
+              need(receipt["commands"][-1]["stderr_bytes"]==0 and re.fullmatch(rb"ok: [0-9]+ module\(s\), [0-9]+ function\(s\), [0-9]+ struct\(s\)\nownership: ok \(single-owner model\)\n",strict) is not None,"strict-result")
+              negative_stdout,negative_status=run("private-construction-refusal",[wang,"check",forged,"--ownership","--error-format","json"],45,cap=4096,accept_nonzero=True)
+              receipt["private_construction_refused"]=private_refusal(negative_status,negative_stdout,receipt["commands"][-1])
+              for mode,flags in (("Source",["--result-json"]),("WBC",["--wbc","--wbc-timeout-ms","30000","--result-json"]),("Native",["--native","--native-timeout-ms","30000","-v"])):
+                  raw,status=run(mode,[wang,"test",testfile,"--strict","-j","1",*flags],90)
+                  need(status==0 and receipt["commands"][-1]["stderr_bytes"]==0,"selected-stdio")
+                  if mode=="Native":
+                      out=raw.decode("utf8")
+                      tests=[line for line in out.splitlines() if line.startswith("test ")]
+                      summaries=[line for line in out.splitlines() if line.startswith("native:")]
+                      need(sorted(tests)==sorted("test "+name+" ... ok" for name in NAMES) and summaries==["native: 4 passed, 0 failed, 0 unsupported, 1 file(s)"],"native-results")
+                      result={"passed":4,"failed":0,"unsupported":0,"files":1,"cases":sorted(NAMES)}
+                  else:result=machine_result(raw,mode,NAMES)
+                  receipt["modes"][mode]=result
+              need(set(receipt["modes"])=={"Source","WBC","Native"},"all-modes")
+              receipt["status"]="Passed";receipt["stage"]="complete"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["status"]="Failed";receipt["stage"]="cleanup"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Indexed ByteBPE stock witness",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Passed" and receipt["cleanup"] else 1)
+          WANG_INDEXED_BYTE_BPE_WORKER_4
+      - name: Verify exact worker and run four focused indexed cases in each mode
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-indexed-byte-bpe-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          printf '%s  %s\n' '752b64ac99c66220c1fd087b3a450c443f6d15b8e8bff2ab9ba1960f2d12c228' "$owned/worker.py" | sha256sum -c -
+          python3.12 -I "$owned/worker.py"
+      - name: Retain only bounded redacted JSON evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-indexed-byte-bpe-witness
+          path: ${{ runner.temp }}/wang-tts-indexed-byte-bpe-witness.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retire only owned worker staging
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-indexed-byte-bpe-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if test -d "$owned" && test ! -L "$owned"; then
+            rm -f -- "$owned/worker.py"
+            rmdir -- "$owned"
+          fi
