@@ -1,0 +1,23 @@
+import "../src/Lib.wang" as WangTts;
+import "../src/TiledDense.wang" as Tiled;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn Prefix() -> bytes {
+    const header=r#"{"w":{"dtype":"BF16","shape":[3,2],"data_offsets":[0,12]}}"#.AsBytes();
+    const output=Bytes.New(header.Len()+8); var length=header.Len();
+    for i in 0..8 { output[i]=length%256; length/=256; }
+    for i in 0..header.Len() { output[i+8]=header[i]; }
+    return output;
+}
+@Test
+fn TiledDensePackageEntry() {
+    const prefix=Prefix(); const input=Pair(2.0,3.0); const empty: List<float64> = List.New();
+    const first=WangTts.DenseFromSafeTensorWindow(prefix,prefix.Len() as int64+12,"w",prefix.Len() as int64,Crypto.HexDecodeBytes("803f00000000803f"),input,empty,1,2,3,0,2,4096,1,8,4);
+    const last=WangTts.DenseRowTile(input,Pair(1.0,1.0),empty,1,2,3,2,1,5,2);
+    Assert(first.Ok && last.Ok); AssertEq(first.FirstColumn,0); AssertEq(last.FirstColumn,2);
+    const tiles: List<Tiled.DenseTileResult> = List.New(); tiles.Push(first); tiles.Push(last);
+    const output=WangTts.AssembleDenseTiles(tiles,1,3,8);
+    Assert(output.Ok); AssertEq(output.Columns,3); AssertEq(output.Values.Len(),3);
+    AssertEq(output.Values.Get(0),2.0); AssertEq(output.Values.Get(1),3.0); AssertEq(output.Values.Get(2),5.0);
+    const denied=WangTts.AssembleDenseTiles(tiles,1,3,7);
+    AssertEq(denied.Code,"ElementBudget"); AssertEq(denied.Values.Len(),0);
+}

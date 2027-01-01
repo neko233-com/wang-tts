@@ -1,0 +1,85 @@
+import "../src/TiledDense.wang" as Tile;
+import "../src/QwenTtsWeightPlan.wang" as Qwen;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn Six(a: float64,b: float64,c: float64,d: float64,e: float64,f: float64) -> List<float64> {
+    const result=Pair(a,b); result.Push(c); result.Push(d); result.Push(e); result.Push(f); return result;
+}
+fn Constant(size: int32,value: float64) -> List<float64> {
+    const result: List<float64> = List.New(); for i in 0..size { result.Push(value); } return result;
+}
+fn OnesF16(size: int32) -> bytes {
+    const result=Bytes.New(size*2);
+    for i in 0..size { result[i*2+1]=60; }
+    return result;
+}
+fn OnesBf16(size: int32) -> bytes {
+    const result=Bytes.New(size*2);
+    for i in 0..size { result[i*2]=128; result[i*2+1]=63; }
+    return result;
+}
+fn Prefix(header: string) -> bytes {
+    const raw=header.AsBytes(); const result=Bytes.New(raw.Len()+8); var length=raw.Len();
+    for i in 0..8 { result[i]=length%256; length/=256; }
+    for i in 0..raw.Len() { result[i+8]=raw[i]; }
+    return result;
+}
+fn Refused(result: Tile.DenseTileResult,code: string) {
+    Assert(!result.Ok); AssertEq(result.Code,code); AssertEq(result.Rows,0); AssertEq(result.TotalColumns,0);
+    AssertEq(result.FirstColumn,0); AssertEq(result.Columns,0); AssertEq(result.Values.Len(),0);
+}
+@Test
+fn OrderedRowTilesIndependentOracleAndAssembly() {
+    const input=Six(1.0,2.0,3.0,-1.0,0.0,2.0);
+    const a=Tile.DenseRowTile(input,Six(1.0,0.0,2.0,0.0,1.0,-1.0),Pair(0.5,-0.5),2,3,4,0,2,18,12);
+    const b=Tile.DenseRowTile(input,Six(2.0,1.0,0.0,0.0,0.0,1.0),Pair(1.0,2.0),2,3,4,2,2,18,12);
+    Assert(a.Ok && b.Ok); AssertEq(a.FirstColumn,0); AssertEq(b.FirstColumn,2); AssertEq(a.Columns,2); AssertEq(a.Rows,2);
+    const tiles: List<Tile.DenseTileResult> = List.New(); tiles.Push(a); tiles.Push(b);
+    const full=Tile.AssembleDenseTiles(tiles,2,4,18);
+    Assert(full.Ok); AssertEq(full.Values.Len(),8); AssertEq(full.Columns,4);
+    AssertEq(full.Values.Get(0),7.5); AssertEq(full.Values.Get(1),-1.5); AssertEq(full.Values.Get(2),5.0); AssertEq(full.Values.Get(3),5.0);
+    AssertEq(full.Values.Get(4),3.5); AssertEq(full.Values.Get(5),-2.5); AssertEq(full.Values.Get(6),-1.0); AssertEq(full.Values.Get(7),4.0);
+    Refused(Tile.AssembleDenseTiles(tiles,2,4,17),"ElementBudget");
+    const reverse: List<Tile.DenseTileResult> = List.New(); reverse.Push(b); reverse.Push(a);
+    Refused(Tile.AssembleDenseTiles(reverse,2,4,18),"TileExtentOrValue");
+    const missing: List<Tile.DenseTileResult> = List.New(); missing.Push(a);
+    Refused(Tile.AssembleDenseTiles(missing,2,4,18),"TileCoverage");
+}
+@Test
+fn QwenPlannedGateAndWideDownLastWindows() {
+    const prefix=Prefix(r#"{"speaker_encoder.synthetic_padding":{"dtype":"U8","shape":[2147483648],"data_offsets":[0,2147483648]},"talker.model.layers.27.mlp.down_proj.weight":{"dtype":"BF16","shape":[2048,6144],"data_offsets":[2147483648,2172649472]},"talker.model.layers.27.mlp.up_proj.weight":{"dtype":"BF16","shape":[6144,2048],"data_offsets":[2172649472,2197815296]},"talker.model.layers.27.mlp.gate_proj.weight":{"dtype":"BF16","shape":[6144,2048],"data_offsets":[2197815296,2222981120]},"talker.model.layers.27.post_attention_layernorm.weight":{"dtype":"F32","shape":[2048],"data_offsets":[2222981120,2222989312]},"talker.model.layers.27.self_attn.o_proj.weight":{"dtype":"BF16","shape":[2048,2048],"data_offsets":[2222989312,2231377920]},"talker.model.layers.27.self_attn.k_norm.weight":{"dtype":"F32","shape":[128],"data_offsets":[2231377920,2231378432]},"talker.model.layers.27.self_attn.q_norm.weight":{"dtype":"F32","shape":[128],"data_offsets":[2231378432,2231378944]},"talker.model.layers.27.self_attn.v_proj.weight":{"dtype":"BF16","shape":[1024,2048],"data_offsets":[2231378944,2235573248]},"talker.model.layers.27.self_attn.k_proj.weight":{"dtype":"BF16","shape":[1024,2048],"data_offsets":[2235573248,2239767552]},"talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"BF16","shape":[2048,2048],"data_offsets":[2239767552,2248156160]},"talker.model.layers.27.input_layernorm.weight":{"dtype":"F32","shape":[2048],"data_offsets":[2248156160,2248164352]}}"#);
+    const logicalSize=prefix.Len() as int64+2248164352;
+    const plan=Qwen.PlanQwen3TtsWeights(prefix,logicalSize,"TalkerLayer",27,4096,32,12288);
+    Assert(plan.Ok); AssertEq(plan.Ranges.Len(),11);
+    const gate=plan.Ranges.Get(8); const down=plan.Ranges.Get(10);
+    AssertEq(gate.Name,"talker.model.layers.27.mlp.gate_proj.weight"); AssertEq(gate.RowsPerWindow,3);
+    AssertEq(down.Name,"talker.model.layers.27.mlp.down_proj.weight"); AssertEq(down.RowsPerWindow,1);
+    const gateFirst=(gate.WindowCount-1)*gate.RowsPerWindow;
+    const gateCount=(gate.Rows-gateFirst) as int32;
+    const gateStart=gate.AbsoluteOffset+gateFirst*gate.RowBytes;
+    Assert(gateStart>2147483647); AssertEq(gateFirst,6141); AssertEq(gateCount,3);
+    const empty: List<float64> = List.New();
+    const out=Tile.DenseFromSafeTensorWindow(prefix,logicalSize,gate.Name,gateStart,OnesBf16(gateCount*2048),Constant(2048,0.5),empty,1,2048,gate.Rows,gateFirst,gateCount,4096,32,8195,6144);
+    Assert(out.Ok); AssertEq(out.TotalColumns,6144); AssertEq(out.FirstColumn,6141); AssertEq(out.Columns,3);
+    AssertEq(out.Values.Get(0),1024.0); AssertEq(out.Values.Get(1),1024.0); AssertEq(out.Values.Get(2),1024.0);
+    const downFirst=(down.WindowCount-1)*down.RowsPerWindow;
+    const downStart=down.AbsoluteOffset+downFirst*down.RowBytes;
+    Assert(downStart>2147483647); AssertEq(downFirst,2047);
+    const wide=Tile.DenseFromSafeTensorWindow(prefix,logicalSize,down.Name,downStart,OnesBf16(6144),Constant(6144,0.25),empty,1,6144,down.Rows,downFirst,1,4096,32,12289,6144);
+    Assert(wide.Ok); AssertEq(wide.TotalColumns,2048); AssertEq(wide.FirstColumn,2047); AssertEq(wide.Values.Get(0),1536.0);
+    Refused(Tile.DenseFromSafeTensorWindow(prefix,logicalSize,down.Name,downStart,OnesBf16(6144),Constant(6144,0.25),empty,1,6144,down.Rows,downFirst,1,4096,32,12288,6144),"ElementBudget");
+    Refused(Tile.DenseFromSafeTensorWindow(prefix,logicalSize,down.Name,downStart,OnesBf16(6144),Constant(6144,0.25),empty,1,6144,down.Rows,downFirst,1,4096,32,12289,6143),"WorkBudget");
+}
+@Test
+fn WindowRankOffsetNonfiniteAndOutputRefuse() {
+    const prefix=Prefix(r#"{"w":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}"#);
+    const size=prefix.Len() as int64+8; const start=prefix.Len() as int64;
+    const empty: List<float64> = List.New();
+    Refused(Tile.DenseFromSafeTensorWindow(prefix,size,"w",start+1,OnesF16(2),Pair(1.0,2.0),empty,1,2,2,0,1,4096,1,5,2),"Decode:WindowExtentMismatch");
+    Refused(Tile.DenseFromSafeTensorWindow(prefix,size,"w",start,Bytes.New(3),Pair(1.0,2.0),empty,1,2,2,0,1,4096,1,5,2),"Decode:WindowExtentMismatch");
+    const wrong=Prefix(r#"{"w":{"dtype":"F16","shape":[4],"data_offsets":[0,8]}}"#);
+    Refused(Tile.DenseFromSafeTensorWindow(wrong,wrong.Len() as int64+8,"w",wrong.Len() as int64,OnesF16(2),Pair(1.0,2.0),empty,1,2,2,0,1,4096,1,5,2),"TensorShape");
+    const inf=OnesF16(2); inf[3]=124;
+    Refused(Tile.DenseFromSafeTensorWindow(prefix,size,"w",start,inf,Pair(1.0,2.0),empty,1,2,2,0,1,4096,1,5,2),"Decode:NonFiniteWeight");
+    Refused(Tile.DenseRowTile(Pair(1000000000000.0,0.0),Pair(1000000000000.0,0.0),empty,1,2,2,0,1,5,2),"OutputValue");
+    Refused(Tile.DenseRowTile(Pair(1.0,2.0),Pair(1.0,1.0),empty,1,2,2,2,1,5,2),"InvalidGeometryOrBudget");
+}

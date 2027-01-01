@@ -1,0 +1,113 @@
+// Bounded row-tiled Dense math for caller-provided weight windows.
+// Logical large matrices never need to exist in memory at once.
+import "./SafeTensor.wang" as SafeTensor;
+import "./WeightWindow.wang" as WeightWindow;
+pub class DenseTileResult {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    TotalColumns: int64;
+    FirstColumn: int64;
+    Columns: int32;
+    Values: List<float64>;
+}
+fn Failure(code: string) -> DenseTileResult {
+    return new DenseTileResult { Ok:false, Code:code, Rows:0, TotalColumns:0, FirstColumn:0, Columns:0, Values:List.New() };
+}
+fn ValidValue(value: float64) -> bool {
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn ValidValues(values: List<float64>) -> bool {
+    for i in 0..values.Len() { if (!ValidValue(values.Get(i))) { return false; } }
+    return true;
+}
+fn Geometry(rows: int32,inputFeatures: int32,totalOutput: int64,firstOutput: int64,tileRows: int32,
+    biasLength: int32,maxElements: int64,maxMultiplyAdds: int64) -> string {
+    if (rows<1 || rows>4096 || inputFeatures<1 || inputFeatures>65536 || totalOutput<1 || totalOutput>1048576 ||
+        firstOutput<0 || firstOutput>=totalOutput || tileRows<1 || tileRows as int64>totalOutput-firstOutput ||
+        (biasLength!=0 && biasLength!=tileRows) || maxElements<1 || maxElements>1048576 ||
+        maxMultiplyAdds<1 || maxMultiplyAdds>16777216) { return "InvalidGeometryOrBudget"; }
+    const inputElements=rows as int64*inputFeatures as int64;
+    const weightElements=tileRows as int64*inputFeatures as int64;
+    const outputElements=rows as int64*tileRows as int64;
+    if (inputElements+weightElements+outputElements+biasLength as int64>maxElements) { return "ElementBudget"; }
+    if (outputElements*inputFeatures as int64>maxMultiplyAdds) { return "WorkBudget"; }
+    return "";
+}
+// X [rows,inputFeatures], weight tile [tileRows,inputFeatures] at
+// logical [firstOutput,firstOutput+tileRows), optional matching bias tile.
+// No full output matrix allocation. Deterministic local row/column/feature order.
+pub fn DenseRowTile(input: List<float64>,weights: List<float64>,bias: List<float64>,rows: int32,inputFeatures: int32,
+    totalOutput: int64,firstOutput: int64,tileRows: int32,maxElements: int64,maxMultiplyAdds: int64) -> DenseTileResult {
+    const admission=Geometry(rows,inputFeatures,totalOutput,firstOutput,tileRows,bias.Len(),maxElements,maxMultiplyAdds);
+    if (admission!="") { return Failure(admission); }
+    if (input.Len() as int64!=rows as int64*inputFeatures as int64 || weights.Len() as int64!=tileRows as int64*inputFeatures as int64) { return Failure("InvalidExtent"); }
+    if (!ValidValues(input) || !ValidValues(weights) || !ValidValues(bias)) { return Failure("InvalidValue"); }
+    const output: List<float64> = List.New();
+    for row in 0..rows {
+        for column in 0..tileRows {
+            var sum=0.0;
+            if (bias.Len()>0) { sum=bias.Get(column); }
+            for feature in 0..inputFeatures {
+                sum += input.Get(row*inputFeatures+feature)*weights.Get(column*inputFeatures+feature);
+            }
+            if (!ValidValue(sum)) { return Failure("OutputValue"); }
+            output.Push(sum);
+        }
+    }
+    return new DenseTileResult { Ok:true, Code:"", Rows:rows, TotalColumns:totalOutput, FirstColumn:firstOutput, Columns:tileRows, Values:output };
+}
+// Revalidate the actual caller-provided prefix and exact matrix rank/shape,
+// then decode only the requested row window from caller-owned asserted bytes.
+// A mutable mapping receipt is not accepted as authority.
+pub fn DenseFromSafeTensorWindow(prefix: bytes,logicalFileBytes: int64,tensorName: string,absoluteOffset: int64,weightBytes: bytes,
+    input: List<float64>,biasTile: List<float64>,rows: int32,inputFeatures: int32,totalOutput: int64,firstOutput: int64,tileRows: int32,
+    maxHeaderBytes: int32,maxTensors: int32,maxElements: int64,maxMultiplyAdds: int64) -> DenseTileResult {
+    const admission=Geometry(rows,inputFeatures,totalOutput,firstOutput,tileRows,biasTile.Len(),maxElements,maxMultiplyAdds);
+    if (admission!="") { return Failure(admission); }
+    if (input.Len() as int64!=rows as int64*inputFeatures as int64) { return Failure("InvalidExtent"); }
+    const layout=SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);
+    if (!layout.Ok) { return Failure("Header:"+layout.Code); }
+    var found=false;
+    for i in 0..layout.Tensors.Len() {
+        const tensor=layout.Tensors.Get(i);
+        if (tensor.Name==tensorName) {
+            if (tensor.Shape.Len()!=2 || tensor.Shape.Get(0)!=totalOutput || tensor.Shape.Get(1)!=inputFeatures as int64) { return Failure("TensorShape"); }
+            found=true;
+        }
+    }
+    if (!found) { return Failure("TensorNotFound"); }
+    const firstElement=firstOutput*inputFeatures as int64;
+    const elementCount=tileRows*inputFeatures;
+    // Geometry proves the narrowing product and decoded numerical list under 1M.
+    const decoded=WeightWindow.Decode(prefix,logicalFileBytes,tensorName,firstElement,elementCount,elementCount,maxHeaderBytes,maxTensors,absoluteOffset,weightBytes);
+    if (!decoded.Ok) { return Failure("Decode:"+decoded.Code); }
+    return DenseRowTile(input,decoded.Values,biasTile,rows,inputFeatures,totalOutput,firstOutput,tileRows,maxElements,maxMultiplyAdds);
+}
+// Collect complete ordered tiles into a fresh row-major output only when all
+// shapes/coverage are coherent. Receipt values are caller-provided; this is
+// arithmetic/geometry assembly, not provenance or model identity proof.
+pub fn AssembleDenseTiles(tiles: List<DenseTileResult>,rows: int32,totalOutput: int64,maxElements: int64) -> DenseTileResult {
+    if (rows<1 || rows>4096 || totalOutput<1 || totalOutput>1048576 || tiles.Len()<1 || tiles.Len()>1048576 ||
+        maxElements<1 || maxElements>1048576) { return Failure("InvalidGeometryOrBudget"); }
+    const elements=rows as int64*totalOutput;
+    if (2*elements+tiles.Len() as int64>maxElements) { return Failure("ElementBudget"); }
+    var cursor: int64=0;
+    for i in 0..tiles.Len() {
+        const tile=tiles.Get(i);
+        if (!tile.Ok || tile.Code!="" || tile.Rows!=rows || tile.TotalColumns!=totalOutput ||
+            tile.FirstColumn!=cursor || tile.Columns<1 || tile.Columns as int64>totalOutput-cursor ||
+            tile.Values.Len() as int64!=rows as int64*tile.Columns as int64 || !ValidValues(tile.Values)) { return Failure("TileExtentOrValue"); }
+        cursor+=tile.Columns as int64;
+    }
+    if (cursor!=totalOutput) { return Failure("TileCoverage"); }
+    const output: List<float64> = List.New();
+    for row in 0..rows {
+        for i in 0..tiles.Len() {
+            const tile=tiles.Get(i);
+            for column in 0..tile.Columns { output.Push(tile.Values.Get(row*tile.Columns+column)); }
+        }
+    }
+    return new DenseTileResult { Ok:true, Code:"", Rows:rows, TotalColumns:totalOutput, FirstColumn:0, Columns:totalOutput as int32, Values:output };
+}

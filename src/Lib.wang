@@ -16,6 +16,7 @@ import "./DecoderReference.wang" as DecoderReference;
 import "./GroupedTransformerBlock.wang" as GroupedTransformerBlock;
 import "./MultimodalRotaryPhase.wang" as MultimodalRotaryPhase;
 import "./QwenTtsWeightPlan.wang" as QwenTtsWeightPlan;
+import "./TiledDense.wang" as TiledDense;
 
 pub class VoiceProfile {
     Id: string;
@@ -236,4 +237,15 @@ pub fn BuildDefaultMultimodalPhases(positions: List<int64>, rows: int32, rotaryF
 // Fixed source-derived Qwen3-TTS shape profile, header-only window planning.
 pub fn PlanQwen3TtsWeights(prefix: bytes, logicalFileBytes: int64, role: string, index: int32, maxHeaderBytes: int32, maxTensors: int32, maxWindowBytes: int64) -> QwenTtsWeightPlan.QwenWeightPlan {
     return QwenTtsWeightPlan.PlanQwen3TtsWeights(prefix,logicalFileBytes,role,index,maxHeaderBytes,maxTensors,maxWindowBytes);
+}
+
+// Bounded caller-delivered row tiles and optional complete ordered assembly.
+pub fn DenseRowTile(input: List<float64>, weights: List<float64>, bias: List<float64>, rows: int32, inputFeatures: int32, totalOutput: int64, firstOutput: int64, tileRows: int32, maxElements: int64, maxMultiplyAdds: int64) -> TiledDense.DenseTileResult {
+    return TiledDense.DenseRowTile(input,weights,bias,rows,inputFeatures,totalOutput,firstOutput,tileRows,maxElements,maxMultiplyAdds);
+}
+pub fn DenseFromSafeTensorWindow(prefix: bytes, logicalFileBytes: int64, tensorName: string, absoluteOffset: int64, weightBytes: bytes, input: List<float64>, biasTile: List<float64>, rows: int32, inputFeatures: int32, totalOutput: int64, firstOutput: int64, tileRows: int32, maxHeaderBytes: int32, maxTensors: int32, maxElements: int64, maxMultiplyAdds: int64) -> TiledDense.DenseTileResult {
+    return TiledDense.DenseFromSafeTensorWindow(prefix,logicalFileBytes,tensorName,absoluteOffset,weightBytes,input,biasTile,rows,inputFeatures,totalOutput,firstOutput,tileRows,maxHeaderBytes,maxTensors,maxElements,maxMultiplyAdds);
+}
+pub fn AssembleDenseTiles(tiles: List<TiledDense.DenseTileResult>, rows: int32, totalOutput: int64, maxElements: int64) -> TiledDense.DenseTileResult {
+    return TiledDense.AssembleDenseTiles(tiles,rows,totalOutput,maxElements);
 }
