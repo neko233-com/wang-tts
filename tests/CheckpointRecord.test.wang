@@ -1,0 +1,85 @@
+import "../cli/CheckpointRecord.wang" as Record;
+import "../cli/ResumePlan.wang" as Resume;
+
+fn Producer() -> string { return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; }
+fn Prior() -> string { return "d244b9c75ad2a9adcef1364b0615d977d59434afa52b6befdf5ffdffacf45f97"; }
+fn OldSha() -> string { return "39f4b6db3351a7603bc62a5b94afd04e2fd321e29c01beba07ccc07dc11c9dfb"; }
+fn RawPcm() -> bytes { return Crypto.HexDecodeBytes("00000000000000400000008000000000"); }
+fn Job(id: string) -> string {
+    return r#"{"id":""# + id + r#"","voiceId":"hero","voiceRevision":"r1","text":"测试","emotion":"Happy","ratePermille":1000,"pitchCents":0,"seed":42,"sampleRate":16000,"channels":1,"maxDurationMs":100}"#;
+}
+fn Manifest() -> bytes {
+    return (r#"{"format":"WangTtsBatch1","maxJobPcmBytes":6400,"maxBatchPcmBytes":12800,"voice":{"id":"hero","revision":"r1","provenance":"SyntheticDesign","locale":"zh-CN","timbre":"Bright"},"jobs":["# +
+        Job("one")+","+Job("two")+r#"]}"#).AsBytes();
+}
+fn Old() -> bytes { return r#"{"format":"WangTtsResume1","producerSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","records":[{"jobId":"one","conditionSha256":"c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052","pcmSha256":"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b","pcmBytes":16}]}"#.AsBytes(); }
+fn Next() -> bytes { return r#"{"format":"WangTtsResume1","producerSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","records":[{"conditionSha256":"c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052","jobId":"one","pcmBytes":16,"pcmSha256":"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b"},{"conditionSha256":"c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052","jobId":"two","pcmBytes":16,"pcmSha256":"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b"}]}"#.AsBytes(); }
+fn S(doc: json,key: string) -> string { return Json.AsString(Json.Get(doc,key)); }
+fn N(doc: json,key: string) -> int64 { return Json.AsI64(Json.Get(doc,key)); }
+fn B(doc: json,key: string) -> bool { return Json.AsBool(Json.Get(doc,key)); }
+fn Refused(result: json,code: string) {
+    Assert(!B(result,"ok"));
+    AssertEq(S(result,"format"),"WangTtsCheckpointUpdate1"); AssertEq(S(result,"code"),code);
+    AssertEq(S(result,"producerSha256"),""); AssertEq(S(result,"jobId"),"");
+    AssertEq(S(result,"priorCheckpointSha256"),""); AssertEq(S(result,"nextCheckpointSha256"),"");
+    AssertEq(S(result,"priorRecordSha256"),""); AssertEq(S(result,"newRecordSha256"),"");
+    AssertEq(S(result,"conditionSha256"),""); AssertEq(S(result,"pcmSha256"),"");
+    AssertEq(N(result,"pcmBytes"),0); Assert(!B(result,"recordChanged")); Assert(!B(result,"checkpointChanged"));
+    AssertEq(S(result,"nextCheckpointText"),"");
+}
+@Test
+fn AddRecordCanonicalCandidateAndResume() {
+    const r = Record.RecordArtifact(Manifest(),Old(),Producer(),OldSha(),"two","none",RawPcm());
+    Assert(B(r,"ok")); Assert(B(r,"recordChanged")); Assert(B(r,"checkpointChanged"));
+    AssertEq(S(r,"jobId"),"two"); AssertEq(S(r,"priorRecordSha256"),"");
+    AssertEq(S(r,"priorCheckpointSha256"),OldSha());
+    AssertEq(S(r,"newRecordSha256"),"0f00b086abec03fdfb0186b1e5c101d9a5ca1dd3b9d1e9f5d867947e35dc37d3");
+    AssertEq(S(r,"nextCheckpointSha256"),"615a4883fd0733b20f09b66b7b97966f0d71f49d5c952096420fd822da5b422a");
+    AssertEq(S(r,"nextCheckpointText"),Next().AsString());
+    AssertEq(S(r,"pcmSha256"),"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b"); AssertEq(N(r,"pcmBytes"),16);
+    const resume = Resume.PlanResume(Manifest(),S(r,"nextCheckpointText").AsBytes(),Producer());
+    Assert(B(resume,"ok")); AssertEq(N(resume,"artifactCheckRequiredCount"),2);
+    AssertEq(N(resume,"pendingCount"),0);
+}
+@Test
+fn ExactPriorRecordNoOpAndExplicitStaleReplacement() {
+    const old = Next(); const expected = "615a4883fd0733b20f09b66b7b97966f0d71f49d5c952096420fd822da5b422a";
+    const same = Record.RecordArtifact(Manifest(),old,Producer(),expected,"one",Prior(),RawPcm());
+    Assert(B(same,"ok")); Assert(!B(same,"recordChanged")); Assert(!B(same,"checkpointChanged"));
+    AssertEq(S(same,"priorRecordSha256"),Prior()); AssertEq(S(same,"newRecordSha256"),Prior());
+    AssertEq(S(same,"nextCheckpointText"),old.AsString());
+    const changedManifest = Manifest().AsString().Replace(r#""emotion":"Happy"#,r#""emotion":"Sad"#).AsBytes();
+    const replaced = Record.RecordArtifact(changedManifest,old,Producer(),expected,"one",Prior(),RawPcm());
+    Assert(B(replaced,"ok")); Assert(B(replaced,"recordChanged")); Assert(B(replaced,"checkpointChanged"));
+    Assert(S(replaced,"newRecordSha256")!=Prior()); AssertEq(S(replaced,"pcmSha256"),"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b");
+    const next = Json.Parse(S(replaced,"nextCheckpointText"));
+    AssertEq(S(next,"records[1].jobId"),"two");
+    AssertEq(S(next,"records[1].conditionSha256"),"c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052");
+    const resume = Resume.PlanResume(changedManifest,S(replaced,"nextCheckpointText").AsBytes(),Producer());
+    Assert(B(resume,"ok")); AssertEq(S(resume,"jobs[0].state"),"ArtifactCheckRequired");
+    AssertEq(S(resume,"jobs[1].state"),"StaleCondition");
+}
+@Test
+fn DualCasAndLatePcmRefusalWithoutPartialCandidate() {
+    const manifest = Manifest(); const old = Old(); const pcm = RawPcm();
+    const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    Refused(Record.RecordArtifact(manifest,old,Producer(),other,"two","none",pcm),"CheckpointMismatch");
+    Refused(Record.RecordArtifact(manifest,old,Producer(),OldSha(),"one","none",pcm),"PriorRecordMismatch");
+    Refused(Record.RecordArtifact(manifest,old,Producer(),OldSha(),"one",other,pcm),"PriorRecordMismatch");
+    Refused(Record.RecordArtifact(manifest,old,Producer(),OldSha(),"two",Prior(),pcm),"PriorRecordMismatch");
+    Refused(Record.RecordArtifact(manifest,old,other,OldSha(),"two","none",pcm),"Resume:ProducerMismatch");
+    Refused(Record.RecordArtifact(manifest,old,Producer(),OldSha(),"unknown","none",pcm),"JobNotFound");
+    Refused(Record.RecordArtifact(manifest,old,Producer(),OldSha(),"two","none",Bytes.New(3)),"Pcm:InvalidPcmExtent");
+    const spaced = (old.AsString()+"\n").AsBytes();
+    Refused(Record.RecordArtifact(manifest,spaced,Producer(),OldSha(),"two","none",pcm),"CheckpointMismatch");
+}
+@Test
+fn FullCheckpointRefusesAddWithoutReadingCandidate() {
+    var records = "";
+    for i in 0..256 {
+        if (i != 0) { records += ","; }
+        records += r#"{"jobId":"old"# + ToString(i) + r#"","conditionSha256":"c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052","pcmSha256":"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b","pcmBytes":16}"#;
+    }
+    const text = r#"{"format":"WangTtsResume1","producerSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","records":["# + records + r#"]}"#;
+    Refused(Record.RecordArtifact(Manifest(),text.AsBytes(),Producer(),Crypto.Sha256(text),"two","none",Bytes.New(0)),"CheckpointFull");
+}

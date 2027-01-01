@@ -1,0 +1,154 @@
+import "./ResumePlan.wang" as Resume;
+import "./InspectPcm.wang" as Inspection;
+
+fn S(value: json,key: string) -> string { return Json.AsString(Json.Get(value,key)); }
+fn N(value: json,key: string) -> int64 { return Json.AsI64(Json.Get(value,key)); }
+
+pub fn ValidPrior(value: string) -> bool { return value == "none" || Resume.ValidProducer(value); }
+fn Refusal(code: string) -> json {
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsCheckpointUpdate1"));
+    Json.Put(r,"ok",Json.FromBool(false)); Json.Put(r,"code",Json.FromString(code));
+    Json.Put(r,"producerSha256",Json.FromString("")); Json.Put(r,"jobId",Json.FromString(""));
+    Json.Put(r,"priorCheckpointSha256",Json.FromString("")); Json.Put(r,"nextCheckpointSha256",Json.FromString(""));
+    Json.Put(r,"priorRecordSha256",Json.FromString("")); Json.Put(r,"newRecordSha256",Json.FromString(""));
+    Json.Put(r,"conditionSha256",Json.FromString("")); Json.Put(r,"pcmSha256",Json.FromString(""));
+    Json.Put(r,"pcmBytes",Json.FromI64(0)); Json.Put(r,"recordChanged",Json.FromBool(false));
+    Json.Put(r,"checkpointChanged",Json.FromBool(false)); Json.Put(r,"nextCheckpointText",Json.FromString(""));
+    return r;
+}
+pub fn InputRefusal(code: string) -> json {
+    if (code == "ManifestReadFailed" || code == "CheckpointReadFailed" ||
+        code == "InvalidProducer" || code == "InvalidExpectedCheckpoint" || code == "InvalidExpectedPrior") { return Refusal(code); }
+    return Refusal("Usage");
+}
+fn RawDigest(data: bytes) -> string {
+    // Raw SHA256, not a text interpretation of the original checkpoint.
+    // Callers admit at most 1 MiB; the temporary hex carrier is at most 2 MiB.
+    const digits = "0123456789abcdef".AsBytes();
+    const hex = Bytes.New(data.Len()*2);
+    for i in 0..data.Len() {
+        const value = data[i];
+        hex.Set(i*2,digits[value/16]);
+        hex.Set(i*2+1,digits[value%16]);
+    }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn RecordDigest(record: json) -> string {
+    const values = Json.Array();
+    Json.Push(values,Json.FromString("WangTtsCheckpointRecord1"));
+    Json.Push(values,Json.FromString(S(record,"jobId")));
+    Json.Push(values,Json.FromString(S(record,"conditionSha256")));
+    Json.Push(values,Json.FromString(S(record,"pcmSha256")));
+    Json.Push(values,Json.FromI64(N(record,"pcmBytes")));
+    return Crypto.Sha256(Json.Stringify(values));
+}
+fn Find(rows: json,jobId: string) -> int32 {
+    for i in 0..(Json.Len(rows) as int32) {
+        if (S(Json.Get(rows,"["+ToString(i)+"]"),"jobId") == jobId) { return i; }
+    }
+    return -1;
+}
+class RecordSelection {
+    Ok: bool; Code: string; JobId: string; ConditionSha256: string; MaxPcmBytes: int64;
+    Producer: string; RawCheckpointSha256: string; PriorRecordSha256: string; OldIndex: int32;
+}
+fn Deny(code: string) -> RecordSelection {
+    return new RecordSelection { Ok: false, Code: code, JobId: "", ConditionSha256: "", MaxPcmBytes: 0,
+        Producer: "", RawCheckpointSha256: "", PriorRecordSha256: "", OldIndex: -1 };
+}
+fn Prepare(manifest: bytes,checkpoint: bytes,producer: string,expectedCheckpoint: string,
+    jobId: string,expectedPrior: string) -> RecordSelection {
+    if (!Resume.ValidProducer(producer)) { return Deny("InvalidProducer"); }
+    if (!Resume.ValidProducer(expectedCheckpoint)) { return Deny("InvalidExpectedCheckpoint"); }
+    if (!ValidPrior(expectedPrior)) { return Deny("InvalidExpectedPrior"); }
+    if (checkpoint.Len() < 1 || checkpoint.Len() > 1048576) { return Deny("CheckpointSize"); }
+    if (jobId.Len() < 1 || jobId.Len() > 96 || jobId.AsBytes().Len() > 96) { return Deny("JobNotFound"); }
+    const priorRaw = RawDigest(checkpoint);
+    if (priorRaw != expectedCheckpoint) { return Deny("CheckpointMismatch"); }
+    const plan = Resume.PlanResume(manifest,checkpoint,producer);
+    if (!Json.AsBool(Json.Get(plan,"ok"))) { return Deny("Resume:"+S(plan,"code")); }
+    const rows = Json.Get(plan,"jobs");
+    const index = Find(rows,jobId);
+    if (index < 0) { return Deny("JobNotFound"); }
+    const row = Json.Get(rows,"["+ToString(index)+"]");
+    // Exact same validated checkpoint bytes, current row id and all old records.
+    const records = Json.Get(Json.Parse(checkpoint.AsString()),"records");
+    const oldIndex = Find(records,jobId);
+    var oldDigest = "";
+    if (oldIndex < 0) {
+        if (expectedPrior != "none") { return Deny("PriorRecordMismatch"); }
+        if (Json.Len(records) >= 256) { return Deny("CheckpointFull"); }
+    } else {
+        oldDigest = RecordDigest(Json.Get(records,"["+ToString(oldIndex)+"]"));
+        if (expectedPrior == "none" || expectedPrior != oldDigest) { return Deny("PriorRecordMismatch"); }
+    }
+    return new RecordSelection { Ok: true, Code: "", JobId: jobId,
+        ConditionSha256: S(row,"conditionSha256"), MaxPcmBytes: N(row,"maxPcmBytes"),
+        Producer: producer, RawCheckpointSha256: priorRaw, PriorRecordSha256: oldDigest, OldIndex: oldIndex };
+}
+fn Finish(selection: RecordSelection,checkpoint: bytes,inspection: json) -> json {
+    if (!Json.AsBool(Json.Get(inspection,"ok"))) { return Refusal("Pcm:"+S(inspection,"code")); }
+    if (S(inspection,"format") != "WangTtsPcmInspection1" || S(inspection,"jobId") != selection.JobId ||
+        S(inspection,"conditionSha256") != selection.ConditionSha256 ||
+        N(inspection,"maxPcmBytes") != selection.MaxPcmBytes ||
+        !Resume.ValidProducer(S(inspection,"pcmSha256")) || N(inspection,"pcmBytes") < 4 ||
+        N(inspection,"pcmBytes") > selection.MaxPcmBytes || N(inspection,"pcmBytes") > 1048576) {
+        return Refusal("InspectionMismatch");
+    }
+    const record = Json.Object();
+    Json.Put(record,"jobId",Json.FromString(selection.JobId));
+    Json.Put(record,"conditionSha256",Json.FromString(selection.ConditionSha256));
+    Json.Put(record,"pcmSha256",Json.FromString(S(inspection,"pcmSha256")));
+    Json.Put(record,"pcmBytes",Json.FromI64(N(inspection,"pcmBytes")));
+    const newDigest = RecordDigest(record);
+
+    // Preserve unrelated records and their order as semantic values. No
+    // writes; canonical compact JSON text is the exact caller CAS candidate.
+    const old = Json.Get(Json.Parse(checkpoint.AsString()),"records");
+    const records = Json.Array();
+    for i in 0..(Json.Len(old) as int32) {
+        if (i == selection.OldIndex) { Json.Push(records,record); }
+        else { Json.Push(records,Json.Get(old,"["+ToString(i)+"]")); }
+    }
+    if (selection.OldIndex < 0) { Json.Push(records,record); }
+    if (Json.Len(records) > 256) { return Refusal("CheckpointFull"); }
+    const next = Json.Object();
+    Json.Put(next,"format",Json.FromString("WangTtsResume1"));
+    Json.Put(next,"producerSha256",Json.FromString(selection.Producer));
+    Json.Put(next,"records",records);
+    const text = Json.Stringify(next);
+    if (text.AsBytes().Len() > 1048576) { return Refusal("CheckpointSize"); }
+    const nextSha = Crypto.Sha256(text);
+
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsCheckpointUpdate1"));
+    Json.Put(r,"ok",Json.FromBool(true)); Json.Put(r,"code",Json.FromString(""));
+    Json.Put(r,"producerSha256",Json.FromString(selection.Producer));
+    Json.Put(r,"jobId",Json.FromString(selection.JobId));
+    Json.Put(r,"priorCheckpointSha256",Json.FromString(selection.RawCheckpointSha256));
+    Json.Put(r,"nextCheckpointSha256",Json.FromString(nextSha));
+    Json.Put(r,"priorRecordSha256",Json.FromString(selection.PriorRecordSha256));
+    Json.Put(r,"newRecordSha256",Json.FromString(newDigest));
+    Json.Put(r,"conditionSha256",Json.FromString(selection.ConditionSha256));
+    Json.Put(r,"pcmSha256",Json.FromString(S(inspection,"pcmSha256")));
+    Json.Put(r,"pcmBytes",Json.FromI64(N(inspection,"pcmBytes")));
+    Json.Put(r,"recordChanged",Json.FromBool(newDigest != selection.PriorRecordSha256));
+    Json.Put(r,"checkpointChanged",Json.FromBool(nextSha != selection.RawCheckpointSha256));
+    Json.Put(r,"nextCheckpointText",Json.FromString(text));
+    return r;
+}
+// Pure numerical bytes; no persistence and no real model provenance.
+pub fn RecordArtifact(manifest: bytes,checkpoint: bytes,producer: string,expectedCheckpoint: string,
+    jobId: string,expectedPrior: string,pcm: bytes) -> json {
+    const selection = Prepare(manifest,checkpoint,producer,expectedCheckpoint,jobId,expectedPrior);
+    if (!selection.Ok) { return Refusal(selection.Code); }
+    return Finish(selection,checkpoint,Inspection.InspectPcm(manifest,jobId,pcm,0));
+}
+// Explicit caller path ONLY after all checkpoint/producer/record CAS gates.
+pub fn RecordArtifactFile(manifest: bytes,checkpoint: bytes,producer: string,expectedCheckpoint: string,
+    jobId: string,expectedPrior: string,path: string) -> json {
+    const selection = Prepare(manifest,checkpoint,producer,expectedCheckpoint,jobId,expectedPrior);
+    if (!selection.Ok) { return Refusal(selection.Code); }
+    return Finish(selection,checkpoint,Inspection.InspectPcmFile(manifest,jobId,path,0));
+}

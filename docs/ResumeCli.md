@@ -11,7 +11,7 @@ The native local CLI (see [Batch CLI](BatchCli.md)) uses the same arguments dire
 
 ## Checkpoint metadata
 
-The caller creates/owns the local checkpoint manually from their previously inspected/authorized artifacts. The CLI neither persists nor edits it. Exact object fields:
+The caller creates/owns the local checkpoint from their previously inspected/authorized artifacts. The read-only `record-artifact` command can produce an explicit next-checkpoint candidate after separate CAS and actual PCM checks (see [record artifact](CheckpointRecord.md)); the caller still owns persistence. No CLI command persists or edits the checkpoint. The record-artifact actual lifecycle witness also verified the new caller-created scratch candidate with existing native `verify-reuse`; the original checkpoint remained exact. See [actual record receipt](CheckpointRecord.md#focused-tests). Exact object fields:
 - `format: "WangTtsResume1"`
 - `producerSha256`: exact lowercase SHA256 of a caller-chosen, independently verified producer/model/config/contract namespace (the CLI cannot establish producer identity, license, artifact correctness or actual provenance). Pass the expected digest independently on the command line.
 - `records`: 0..256 array, each object exactly `jobId`, `conditionSha256`, `pcmSha256`, `pcmBytes`. Extract these four fields from the existing inspected artifact receipt. Digests must be lowercase hexadecimal SHA256, job IDs are case-sensitive ASCII opaque values (not paths); no duplicate exact job ID. PCM byte count 4..1,048,576, multiple of four. No embedded audio/path/credentials or arbitrary extra fields. Keep inputs stable while reading.

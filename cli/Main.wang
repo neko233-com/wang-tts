@@ -3,6 +3,7 @@ import FileSystem;
 import "./BatchPlan.wang" as BatchPlan;
 import "./InspectPcm.wang" as Inspection;
 import "./ResumePlan.wang" as Resume;
+import "./CheckpointRecord.wang" as Record;
 import JsonWire;
 
 fn Emit(result: json) {
@@ -18,7 +19,21 @@ fn main() {
         Json.Put(capabilities,"resume",Json.FromBool(true));
         Json.Put(capabilities,"verifyReuse",Json.FromBool(true));
         Json.Put(capabilities,"maxCheckpointBytes",Json.FromI64(1048576));
+        Json.Put(capabilities,"recordArtifact",Json.FromBool(true));
         Io.Println(Json.Stringify(capabilities));
+        return;
+    }
+    if (args.Len() > 0 && args.Get(0) == "record-artifact") {
+        if (args.Len() != 8) { Emit(Record.InputRefusal("Usage")); return; }
+        const producer = args.Get(3); const expected = args.Get(4); const prior = args.Get(6);
+        if (!Resume.ValidProducer(producer)) { Emit(Record.InputRefusal("InvalidProducer")); return; }
+        if (!Resume.ValidProducer(expected)) { Emit(Record.InputRefusal("InvalidExpectedCheckpoint")); return; }
+        if (!Record.ValidPrior(prior)) { Emit(Record.InputRefusal("InvalidExpectedPrior")); return; }
+        const manifest = FileSystem.read_byte_buf_limited(args.Get(1),1048576);
+        if (!manifest.ok) { Emit(Record.InputRefusal("ManifestReadFailed")); return; }
+        const checkpoint = FileSystem.read_byte_buf_limited(args.Get(2),1048576);
+        if (!checkpoint.ok) { Emit(Record.InputRefusal("CheckpointReadFailed")); return; }
+        Emit(Record.RecordArtifactFile(manifest.data,checkpoint.data,producer,expected,args.Get(5),prior,args.Get(7)));
         return;
     }
     if (args.Len() > 0 && (args.Get(0) == "resume" || args.Get(0) == "verify-reuse")) {
