@@ -1,0 +1,17 @@
+import "../src/Lib.wang" as WangTts;
+import FileSystem;
+import Utf8;
+fn Cp(point: int32) -> string { return Utf8.encode(point).AsString(); }
+@Test
+fn Unicode18CanonicalPackageEntry() {
+    const input=FileSystem.read_byte_buf_limited("data/Unicode18Canonical.tsv",65090);
+    Assert(input.ok);
+    const table=WangTts.LoadCanonicalCompactTable(input.data,"4e06fa5909f3bfc4c7a9cd5b847780193fe2706bfa45cad66ff3b597eb5c7732",65090);
+    Assert(table.Ok); AssertEq(1002,table.CombiningCount); AssertEq(2081,table.DecompositionCount); AssertEq(961,table.CompositionCount);
+    const valid=WangTts.NormalizeCanonicalWithTable(table.Table,"Cafe"+Cp(769)+Cp(4352)+Cp(4449)+Cp(4520),64,32,256);
+    Assert(valid.Ok); AssertEq("Caf"+Cp(233)+Cp(44033),valid.Text);
+    const rejected=WangTts.NormalizeCanonicalWithTable(table.Table,"AB",64,1,256);
+    Assert(!rejected.Ok); AssertEq("ScalarBudget",rejected.Code); AssertEq("",rejected.Text);
+    const wrong=WangTts.LoadCanonicalCompactTable(input.data,"0000000000000000000000000000000000000000000000000000000000000000",65090);
+    Assert(!wrong.Ok); AssertEq("DigestMismatch",wrong.Code);
+}

@@ -110,3 +110,7 @@ Use a fresh owned output directory. The CLI performs bounded explicit local mani
 ### Optional external ASR reference
 
 A separately hosted developer-only Whisper tiny CPU witness transcribed one original synthetic phrase with 0/7 normalized word errors (1.706 s actual CLI inference). See [measured external ASR witness](docs/ExternalAsrWitness.md). No Wang-native inference, generalized accuracy/quality, emotion, or production dependency; the product `evaluate` semantic result remains `Unknown`.
+
+### Generic Unicode canonical normalization
+
+Call `LoadCanonicalCompactTable(data, expectedRawSha256, maxBytes)` and `NormalizeCanonicalWithTable(table, input, maxInputBytes, maxScalars, maxWork)` through the public entry with explicit caller-owned bytes and budgets. The shipped Unicode 18.0.0 canonical resource is 65,090 bytes, 1,002 combining classes, 2,081 decompositions and 961 eligible composition pairs, with a separate Unicode-3.0 notice. See [native canonical data and scoped actual](docs/Unicode18Canonical.md). This is generic NFC, not vendor-compatible raw tokenization; pretokenizer, added tokens and real model vocab parity remain open. Stock Linux x64 package-entry actual 1/1 each Source, WBC and Native; strict package and entry ownership checks passed. Run 53144658848; prior direct 9/9 retained.

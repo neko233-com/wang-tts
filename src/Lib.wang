@@ -24,6 +24,8 @@ import "./VerifiedGroupedLayer.wang" as VerifiedGroupedLayer;
 import "./VerifiedGroupedStack.wang" as VerifiedGroupedStack;
 import "./VerifiedQwenInput.wang" as VerifiedQwenInput;
 import "./ByteBpe.wang" as ByteBpe;
+import "./CanonicalNfc.wang" as CanonicalNfc;
+import "./CanonicalCompactTable.wang" as CanonicalCompactTable;
 
 pub class VoiceProfile {
     Id: string;
@@ -315,4 +317,12 @@ pub fn LoadByteBpe(vocab: bytes, merges: bytes, expectedVocabSha256: string, exp
 }
 pub fn EncodeByteBpePieces(table: ByteBpe.ByteBpeTable, pieces: List<string>, maxPieceBytes: int32, maxTotalBytes: int32, maxTokens: int32, maxWork: int64) -> ByteBpe.ByteBpeResult {
     return ByteBpe.EncodeByteBpePieces(table,pieces,maxPieceBytes,maxTotalBytes,maxTokens,maxWork);
+}
+
+// Explicit generic Unicode canonical data; not a vendor tokenizer.
+pub fn LoadCanonicalCompactTable(data: bytes, expectedRawSha256: string, maxBytes: int32) -> CanonicalCompactTable.CanonicalTableLoadResult {
+    return CanonicalCompactTable.LoadCanonicalCompactTable(data,expectedRawSha256,maxBytes);
+}
+pub fn NormalizeCanonicalWithTable(table: CanonicalNfc.CanonicalNfcTable, input: string, maxInputBytes: int32, maxScalars: int32, maxWork: int64) -> CanonicalNfc.CanonicalNfcResult {
+    return CanonicalNfc.NormalizeCanonicalWithTable(table,input,maxInputBytes,maxScalars,maxWork);
 }

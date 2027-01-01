@@ -95,3 +95,7 @@ CWANG=0 wang build-bin cli/Main.wang --backend native --no-plugins -o build-nati
 ### 可选独立 ASR 开发者参考
 
 隔离的免费托管环境中，Whisper tiny CPU 对一条原创合成语句真实转录，归一化 7 个词零错误，CLI 推理实测 1.706 秒。见[独立 ASR 实测](docs/ExternalAsrWitness.md)。不代表 Wang 原生推理、通用准确率、音质/情感评估或生产运行时依赖；产品 `evaluate` 的语义结论仍为 `Unknown`。
+
+### 通用 Unicode 规范化
+
+公开入口提供 `LoadCanonicalCompactTable(data, expectedRawSha256, maxBytes)` 与 `NormalizeCanonicalWithTable(table, input, maxInputBytes, maxScalars, maxWork)`，由调用方明确提供数据、原始字节 SHA 与预算。附带 Unicode 18.0.0 规范化数据 65,090 字节（1,002 个组合类、2,081 个分解、961 个可组合映射），保留独立 Unicode-3.0 许可。见 [原生 NFC 数据与实测](docs/Unicode18Canonical.md)。这是通用 NFC，不代表特定模型原始分词器兼容；预分词、附加 token 与真实词表仍待验证。Linux x64 stock CWANG=0 公开入口实际 Source、WBC、Native 各 1/1，入口与根模块的 ownership 检查通过（运行 53144658848）；保留此前直接 9/9，不重复旧测试。
