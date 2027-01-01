@@ -1,0 +1,150 @@
+import JsonWire;
+import "../src/Lib.wang" as Tts;
+
+fn Refusal(code: string, jobIndex: int64) -> json {
+    const r = Json.Object();
+    Json.Put(r, "format", Json.FromString("WangTtsBatchPlan1"));
+    Json.Put(r, "ok", Json.FromBool(false));
+    Json.Put(r, "code", Json.FromString(code));
+    Json.Put(r, "jobIndex", Json.FromI64(jobIndex));
+    Json.Put(r, "projectedPcmBytes", Json.FromI64(0));
+    Json.Put(r, "jobs", Json.Array());
+    return r;
+}
+fn StringField(doc: json, key: string) -> bool { return Json.Type(Json.Get(doc,key)) == "string"; }
+fn IntField(doc: json, key: string) -> bool { return Json.Type(Json.Get(doc,key)) == "int"; }
+fn S(doc: json, key: string) -> string { return Json.AsString(Json.Get(doc,key)); }
+fn N(doc: json, key: string) -> int64 { return Json.AsI64(Json.Get(doc,key)); }
+fn I32Range(value: int64) -> bool { return value >= -2147483648 && value <= 2147483647; }
+
+// Deterministic fingerprint of the declared condition, independent of raw
+// manifest spelling, key order and job ID. This is NOT privacy or provenance.
+fn ConditionDigest(profile: Tts.VoiceProfile, job: Tts.SpeechJob) -> string {
+    const d = Json.Array();
+    Json.Push(d,Json.FromString("WangTtsCondition1"));
+    Json.Push(d,Json.FromString(profile.Id));
+    Json.Push(d,Json.FromString(profile.Revision));
+    Json.Push(d,Json.FromString(profile.Provenance));
+    Json.Push(d,Json.FromString(profile.Locale));
+    Json.Push(d,Json.FromString(profile.Timbre));
+    Json.Push(d,Json.FromString(job.Text));
+    Json.Push(d,Json.FromString(job.Emotion));
+    Json.Push(d,Json.FromI64(job.RatePermille));
+    Json.Push(d,Json.FromI64(job.PitchCents));
+    Json.Push(d,Json.FromI64(job.Seed));
+    Json.Push(d,Json.FromI64(job.SampleRate));
+    Json.Push(d,Json.FromI64(job.Channels));
+    Json.Push(d,Json.FromI64(job.MaxDurationMs));
+    return Crypto.Sha256(Json.Stringify(d));
+}
+
+pub fn Capabilities() -> json {
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsCliCapabilities1"));
+    Json.Put(r,"plan",Json.FromBool(true));
+    Json.Put(r,"synthesis",Json.FromBool(false));
+    Json.Put(r,"asr",Json.FromBool(false));
+    Json.Put(r,"modelExecution",Json.FromBool(false));
+    Json.Put(r,"network",Json.FromBool(false));
+    Json.Put(r,"maxManifestBytes",Json.FromI64(1048576));
+    Json.Put(r,"maxJobs",Json.FromI64(256));
+    Json.Put(r,"maxJobPcmBytes",Json.FromI64(67108864));
+    Json.Put(r,"maxBatchPcmBytes",Json.FromI64(1073741824));
+    return r;
+}
+
+// A read-only, atomic planning result. No synthesis/consent check, PCM
+// allocation, filesystem operations, or publication; no caller text in output.
+pub fn PlanManifest(data: bytes) -> json {
+    if (data.Len() < 1 || data.Len() > 1048576) { return Refusal("ManifestSize",-1); }
+    const scan = JsonWire.scan_unique_keys_window(data,0,data.Len(),1048576,4,12000,16);
+    if (!scan.ok) { return Refusal("InvalidJson",-1); }
+    // Guard every number's original decimal representation before DOM parse.
+    for i in 0..scan.tokens.Len() {
+        const token = scan.tokens.Get(i);
+        if (token.kind == "number") {
+            const checked = JsonWire.read_i64_window(scan.data,token.start,token.end-token.start);
+            if (!checked.ok) { return Refusal("InvalidInteger",-1); }
+        }
+    }
+    const doc = Json.Parse(scan.data.AsString());
+    if (Json.Type(doc) != "object" || Json.Len(doc) != 5 ||
+        !StringField(doc,"format") || !IntField(doc,"maxJobPcmBytes") || !IntField(doc,"maxBatchPcmBytes") ||
+        Json.Type(Json.Get(doc,"voice")) != "object" || Json.Type(Json.Get(doc,"jobs")) != "array") {
+        return Refusal("ManifestShape",-1);
+    }
+    if (S(doc,"format") != "WangTtsBatch1") { return Refusal("UnsupportedFormat",-1); }
+    const jobCap = N(doc,"maxJobPcmBytes");
+    const batchCap = N(doc,"maxBatchPcmBytes");
+    if (jobCap < 1 || jobCap > 67108864 || batchCap < 1 || batchCap > 1073741824) {
+        return Refusal("InvalidBudget",-1);
+    }
+    const voice = Json.Get(doc,"voice");
+    if (Json.Len(voice) != 5 || !StringField(voice,"id") || !StringField(voice,"revision") ||
+        !StringField(voice,"provenance") || !StringField(voice,"locale") || !StringField(voice,"timbre")) {
+        return Refusal("VoiceShape",-1);
+    }
+    const profile = new Tts.VoiceProfile {
+        Id: S(voice,"id"), Revision: S(voice,"revision"), Provenance: S(voice,"provenance"),
+        Locale: S(voice,"locale"), Timbre: S(voice,"timbre")
+    };
+    const voiceError = Tts.ValidateVoice(profile);
+    if (voiceError != "") { return Refusal(voiceError,-1); }
+    const jobs = Json.Get(doc,"jobs");
+    const count = Json.Len(jobs);
+    if (count < 1 || count > 256) { return Refusal("JobCount",-1); }
+    const ids: List<string> = List.New();
+    const rows = Json.Array();
+    var total: int64 = 0;
+    for i in 0..(count as int32) {
+        const item = Json.Get(jobs,"[" + ToString(i) + "]");
+        if (Json.Type(item) != "object" || Json.Len(item) != 11 ||
+            !StringField(item,"id") || !StringField(item,"voiceId") || !StringField(item,"voiceRevision") ||
+            !StringField(item,"text") || !StringField(item,"emotion") ||
+            !IntField(item,"ratePermille") || !IntField(item,"pitchCents") || !IntField(item,"seed") ||
+            !IntField(item,"sampleRate") || !IntField(item,"channels") || !IntField(item,"maxDurationMs")) {
+            return Refusal("JobShape",i);
+        }
+        const rate = N(item,"ratePermille"); const pitch = N(item,"pitchCents");
+        const sampleRate = N(item,"sampleRate"); const channels = N(item,"channels");
+        const duration = N(item,"maxDurationMs");
+        if (!I32Range(rate) || !I32Range(pitch) || !I32Range(sampleRate) || !I32Range(channels) || !I32Range(duration)) {
+            return Refusal("InvalidInteger",i);
+        }
+        const job = new Tts.SpeechJob {
+            Id: S(item,"id"), VoiceId: S(item,"voiceId"), VoiceRevision: S(item,"voiceRevision"),
+            Text: S(item,"text"), Emotion: S(item,"emotion"), RatePermille: rate as int32,
+            PitchCents: pitch as int32, Seed: N(item,"seed"), SampleRate: sampleRate as int32,
+            Channels: channels as int32, MaxDurationMs: duration as int32
+        };
+        const admission = Tts.AdmitSpeech(profile,job,jobCap);
+        if (!admission.Ok) { return Refusal(admission.Code,i); }
+        // Job identifiers are opaque output values, never interpreted as paths.
+        for j in 0..ids.Len() {
+            if (ids.Get(j) == job.Id) { return Refusal("DuplicateJobId",i); }
+        }
+        if (admission.MaxPcmBytes > batchCap-total) { return Refusal("BatchPcmBudget",i); }
+        ids.Push(job.Id);
+        total += admission.MaxPcmBytes;
+        const row = Json.Object();
+        Json.Put(row,"jobId",Json.FromString(job.Id));
+        Json.Put(row,"conditionSha256",Json.FromString(ConditionDigest(profile,job)));
+        Json.Put(row,"maxFrames",Json.FromI64(admission.MaxFrames));
+        Json.Put(row,"maxPcmBytes",Json.FromI64(admission.MaxPcmBytes));
+        Json.Push(rows,row);
+    }
+    const result = Json.Object();
+    Json.Put(result,"format",Json.FromString("WangTtsBatchPlan1"));
+    Json.Put(result,"ok",Json.FromBool(true));
+    Json.Put(result,"code",Json.FromString(""));
+    Json.Put(result,"jobIndex",Json.FromI64(-1));
+    Json.Put(result,"projectedPcmBytes",Json.FromI64(total));
+    Json.Put(result,"jobs",rows);
+    return result;
+}
+
+pub fn InputRefusal(code: string) -> json {
+    // Closed codes only; never echo a caller path, arbitrary error or input.
+    if (code == "ManifestReadFailed" || code == "Usage") { return Refusal(code,-1); }
+    return Refusal("Usage",-1);
+}

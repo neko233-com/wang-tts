@@ -1,0 +1,25 @@
+import OperatingSystem;
+import FileSystem;
+import "./BatchPlan.wang" as BatchPlan;
+
+fn Emit(result: json) {
+    Io.Println(Json.Stringify(result));
+    if (!Json.AsBool(Json.Get(result,"ok"))) { OperatingSystem.exit(2); }
+}
+fn main() {
+    const args = OperatingSystem.args();
+    if (args.Len() == 1 && args.Get(0) == "capabilities") {
+        Io.Println(Json.Stringify(BatchPlan.Capabilities()));
+        return;
+    }
+    if (args.Len() != 2 || args.Get(0) != "plan") {
+        Emit(BatchPlan.InputRefusal("Usage"));
+        return;
+    }
+    const input = FileSystem.read_byte_buf_limited(args.Get(1),1048576);
+    if (!input.ok) {
+        Emit(BatchPlan.InputRefusal("ManifestReadFailed"));
+        return;
+    }
+    Emit(BatchPlan.PlanManifest(input.data));
+}

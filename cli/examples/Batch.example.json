@@ -1,0 +1,40 @@
+{
+  "format": "WangTtsBatch1",
+  "maxJobPcmBytes": 6400,
+  "maxBatchPcmBytes": 12800,
+  "voice": {
+    "id": "hero",
+    "revision": "r1",
+    "provenance": "SyntheticDesign",
+    "locale": "zh-CN",
+    "timbre": "Bright"
+  },
+  "jobs": [
+    {
+      "id": "one",
+      "voiceId": "hero",
+      "voiceRevision": "r1",
+      "text": "测试",
+      "emotion": "Happy",
+      "ratePermille": 1000,
+      "pitchCents": 0,
+      "seed": 42,
+      "sampleRate": 16000,
+      "channels": 1,
+      "maxDurationMs": 100
+    },
+    {
+      "id": "two",
+      "voiceId": "hero",
+      "voiceRevision": "r1",
+      "text": "测试",
+      "emotion": "Happy",
+      "ratePermille": 1000,
+      "pitchCents": 0,
+      "seed": 42,
+      "sampleRate": 16000,
+      "channels": 1,
+      "maxDurationMs": 100
+    }
+  ]
+}

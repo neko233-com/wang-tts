@@ -1,0 +1,72 @@
+import "../cli/BatchPlan.wang" as Plan;
+
+fn Voice() -> string {
+    return r#"{"id":"hero","revision":"r1","provenance":"SyntheticDesign","locale":"zh-CN","timbre":"Bright"}"#;
+}
+fn Job(id: string, emotion: string) -> string {
+    return r#"{"id":""# + id + r#"","voiceId":"hero","voiceRevision":"r1","text":"测试","emotion":""# + emotion +
+        r#"","ratePermille":1000,"pitchCents":0,"seed":9007199254740993,"sampleRate":16000,"channels":1,"maxDurationMs":100}"#;
+}
+fn Manifest(voice: string, jobs: string, batch: int64) -> bytes {
+    return (r#"{"format":"WangTtsBatch1","maxJobPcmBytes":6400,"maxBatchPcmBytes":"# + ToString(batch) +
+        r#","voice":"# + voice + r#","jobs":["# + jobs + r#"]}"#).AsBytes();
+}
+fn CheckRefusal(result: json, code: string, index: int64) {
+    Assert(!Json.AsBool(Json.Get(result,"ok")));
+    AssertEq(Json.AsString(Json.Get(result,"code")),code);
+    AssertEq(Json.AsI64(Json.Get(result,"jobIndex")),index);
+    AssertEq(Json.AsI64(Json.Get(result,"projectedPcmBytes")),0);
+    AssertEq(Json.Len(Json.Get(result,"jobs")),0);
+}
+@Test
+fn DeterministicPlanAndRedactedOutput() {
+    const jobs = Job("one","Happy")+","+Job("two","Happy")+","+Job("three","Sad");
+    const result = Plan.PlanManifest(Manifest(Voice(),jobs,19200));
+    Assert(Json.AsBool(Json.Get(result,"ok")));
+    AssertEq(Json.AsI64(Json.Get(result,"projectedPcmBytes")),19200);
+    const first = Json.Get(result,"jobs[0]");
+    AssertEq(Json.AsI64(Json.Get(first,"maxFrames")),1600);
+    AssertEq(Json.AsI64(Json.Get(first,"maxPcmBytes")),6400);
+    AssertEq(Json.AsString(Json.Get(first,"jobId")),"one");
+    const digest = Json.AsString(Json.Get(first,"conditionSha256"));
+    AssertEq(digest,"b946886e55ba09e78a60e2912891cb918838e633fa977b0bbcb99424228d833e");
+    AssertEq(digest,Json.AsString(Json.Get(result,"jobs[1].conditionSha256")));
+    Assert(digest != Json.AsString(Json.Get(result,"jobs[2].conditionSha256")));
+    AssertEq(Json.Len(first),4);
+    Assert(!Json.Has(first,"text")); Assert(!Json.Has(first,"timbre"));
+    const reversed = Plan.PlanManifest(Manifest(r#"{"timbre":"Bright","locale":"zh-CN","provenance":"SyntheticDesign","revision":"r1","id":"hero"}"#,Job("four","Happy"),6400));
+    Assert(Json.AsBool(Json.Get(reversed,"ok")));
+    AssertEq(digest,Json.AsString(Json.Get(reversed,"jobs[0].conditionSha256")));
+    const changedSeed = Manifest(Voice(),Job("one","Happy"),6400).AsString().Replace("9007199254740993","9007199254740992");
+    const changed = Plan.PlanManifest(changedSeed.AsBytes());
+    Assert(Json.AsBool(Json.Get(changed,"ok")));
+    Assert(digest != Json.AsString(Json.Get(changed,"jobs[0].conditionSha256")));
+}
+@Test
+fn LateDuplicateAndBudgetAreAtomic() {
+    CheckRefusal(Plan.PlanManifest(Manifest(Voice(),Job("one","Happy")+","+Job("one","Happy"),12800)),"DuplicateJobId",1);
+    CheckRefusal(Plan.PlanManifest(Manifest(Voice(),Job("one","Happy")+","+Job("two","Happy"),12799)),"BatchPcmBudget",1);
+    CheckRefusal(Plan.PlanManifest(Manifest(Voice(),Job("one","Happy")+","+Job("two","Unknown"),12800)),"InvalidTextOrEmotion",1);
+}
+@Test
+fn StrictWireAndShapeRefusal() {
+    CheckRefusal(Plan.PlanManifest(b"{"),"InvalidJson",-1);
+    CheckRefusal(Plan.PlanManifest(Manifest(r#"{"id":"hero","\u0069d":"hero","revision":"r1","locale":"zh-CN","timbre":"Bright"}"#,Job("one","Happy"),6400)),"InvalidJson",-1);
+    const valid = Manifest(Voice(),Job("one","Happy"),6400).AsString();
+    CheckRefusal(Plan.PlanManifest(valid.Replace("9007199254740993","9223372036854775808").AsBytes()),"InvalidInteger",-1);
+    CheckRefusal(Plan.PlanManifest(valid.Replace("9007199254740993","1.0").AsBytes()),"InvalidInteger",-1);
+    CheckRefusal(Plan.PlanManifest(valid.Replace("16000","4294983296").AsBytes()),"InvalidInteger",0);
+    CheckRefusal(Plan.PlanManifest(valid.Replace("\"seed\":9007199254740993","\"unsupported\":9007199254740993").AsBytes()),"JobShape",0);
+    CheckRefusal(Plan.PlanManifest(Bytes.New(1048577)),"ManifestSize",-1);
+    CheckRefusal(Plan.PlanManifest(Manifest(Voice(),"",6400)),"JobCount",-1);
+}
+@Test
+fn CapabilityTruth() {
+    const r = Plan.Capabilities();
+    Assert(Json.AsBool(Json.Get(r,"plan")));
+    Assert(!Json.AsBool(Json.Get(r,"synthesis")));
+    Assert(!Json.AsBool(Json.Get(r,"asr")));
+    Assert(!Json.AsBool(Json.Get(r,"modelExecution")));
+    Assert(!Json.AsBool(Json.Get(r,"network")));
+    AssertEq(Json.AsI64(Json.Get(r,"maxManifestBytes")),1048576);
+}
