@@ -84,17 +84,24 @@ pub fn Decode(prefix: bytes, logicalFileBytes: int64, tensorName: string, firstE
     const plan = Plan(prefix,logicalFileBytes,tensorName,firstElement,elementCount,maxElements,maxHeaderBytes,maxTensors);
     if (!plan.Ok) { return BadDecode(plan.Code); }
     if (absoluteOffset != plan.AbsoluteOffset || data.Len() != plan.ByteCount) { return BadDecode("WindowExtentMismatch"); }
-    const width = FloatWidth(plan.Dtype);
+    return DecodeRawFloatWords(plan.Dtype,elementCount,data);
+}
+// Exact bounded float decoding for caller-owned bytes and explicit dtype.
+// No file or tensor identity claim; callers must verify shape/range/digest.
+pub fn DecodeRawFloatWords(dtype: string, elementCount: int32, data: bytes) -> DecodedWindow {
+    const width = FloatWidth(dtype);
+    if (width==0 || elementCount<1 || elementCount>1048576) { return BadDecode("InvalidFloatExtent"); }
+    if (data.Len()!=elementCount*width) { return BadDecode("WindowExtentMismatch"); }
     var fractionBase: int64 = 8388608;
     var exponentMax: int64 = 255;
     var bias: int64 = 127;
     var fractionBits: int64 = 23;
-    if (plan.Dtype == "F16") {
+    if (dtype == "F16") {
         fractionBase = 1024;
         exponentMax = 31;
         bias = 15;
         fractionBits = 10;
-    } else if (plan.Dtype == "BF16") {
+    } else if (dtype == "BF16") {
         fractionBase = 128;
         fractionBits = 7;
     }

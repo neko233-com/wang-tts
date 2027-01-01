@@ -1,0 +1,269 @@
+// Explicit caller-owned cross-shard session. Strict fetch rechecks held
+// prefix and requested payload bytes; decoded cache never bypasses identity.
+import "./SafeTensor.wang" as SafeTensor;
+import "./WeightWindow.wang" as Weight;
+pub class ModelShardSpec {
+    Id: string;
+    Role: string;
+    Path: string;
+    FileBytes: int64;
+    PrefixSha256: string;
+}
+pub class ModelRangeSpec {
+    ShardId: string;
+    Role: string;
+    Tensor: string;
+    Dtype: string;
+    Shape: List<int64>;
+    First: int64;
+    Count: int32;
+    Sha256: string;
+}
+pub class ModelRangeResult {
+    Ok: bool;
+    Code: string;
+    Values: List<float64>;
+}
+class ShardIndex {
+    private Id: string;
+    private Role: string;
+    private Handle: int64;
+    private FileBytes: int64;
+    private PrefixBytes: int32;
+    private PrefixSha256: string;
+    private Layout: SafeTensor.Layout;
+}
+class RangeIndex {
+    private Shard: int32;
+    private Tensor: string;
+    private Dtype: string;
+    private First: int64;
+    private Count: int32;
+    private Offset: int64;
+    private RawBytes: int32;
+    private Sha256: string;
+}
+fn Bad(code:string)->ModelRangeResult {
+    return new ModelRangeResult { Ok:false, Code:code, Values:List.New() };
+}
+fn Digest(value:string)->bool {
+    const data=value.AsBytes(); if (data.Len()!=64) { return false; }
+    for i in 0..64 {
+        const c=data[i]; if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }
+    }
+    return true;
+}
+fn RawDigest(data:bytes)->string {
+    const digits="0123456789abcdef".AsBytes(); const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn Width(dtype:string)->int32 {
+    if (dtype=="F32") { return 4; }
+    if (dtype=="F16" || dtype=="BF16") { return 2; }
+    return 0;
+}
+fn RoleValid(role:string)->bool { return role=="Talker" || role=="Predictor" || role=="Speaker" || role=="Codec"; }
+fn NameValid(name:string)->bool { return name.AsBytes().Len()>=1 && name.AsBytes().Len()<=4096; }
+fn SizeMatches(handle:int64,expected:int64)->bool {
+    const observed=Sys.FsByteReaderSize(handle);
+    return Result.IsOk(observed) && Result.UnwrapOr(observed,-1 as int64)==expected;
+}
+pub class VerifiedModelSession {
+    private Active: bool;
+    private Error: string;
+    private Shards: List<ShardIndex>;
+    private Handles: List<int64>;
+    private Ranges: List<RangeIndex>;
+    private CacheOffsets: List<int32>;
+    private Cache: List<float64>;
+    private MaxHeaderBytes: int32;
+    private MaxTensors: int32;
+    private MaxRangeBytes: int32;
+    private MaxCacheElements: int32;
+    private MaxReadCalls: int64;
+    private MaxReadBytes: int64;
+    private ReadCalls: int64;
+    private ReadBytes: int64;
+    private Parsed: int32;
+    private Decoded: int32;
+    private Hits: int64;
+    private Closes: int32;
+    pub fn IsActive()->bool { return self.Active; }
+    pub fn StatusCode()->string { return self.Error; }
+    pub fn ReadCallCount()->int64 { return self.ReadCalls; }
+    pub fn ExactReadByteCount()->int64 { return self.ReadBytes; }
+    pub fn HeaderParseCount()->int32 { return self.Parsed; }
+    pub fn DecodeCount()->int32 { return self.Decoded; }
+    pub fn CacheHitCount()->int64 { return self.Hits; }
+    pub fn CachedElementCount()->int32 { return self.Cache.Len(); }
+    pub fn ClosedHandleCount()->int32 { return self.Closes; }
+    fn CanRead(calls:int64,bytes:int64)->bool {
+        return calls<=self.MaxReadCalls-self.ReadCalls && bytes<=self.MaxReadBytes-self.ReadBytes;
+    }
+    fn ReadExact(handle:int64,offset:int64,count:int64)->bytes {
+        if (count<1 || count>1048576 || !self.CanRead(1,count)) { return b""; }
+        self.ReadCalls+=1;
+        const got=Sys.FsReadByteReaderRange(handle,offset,count);
+        if (!Result.IsOk(got)) { return b""; }
+        const data=Result.UnwrapOr(got,b"");
+        if (data.Len() as int64!=count) { return b""; }
+        self.ReadBytes+=count;
+        return data;
+    }
+    // All handles exclusively owned by this session. No retry after a close
+    // failure and no external handle is ever returned.
+    pub fn Close()->bool {
+        if (!self.Active) { return self.Error!="CloseFailed"; }
+        self.Active=false;
+        var ok=true;
+        for i in 0..self.Handles.Len() {
+            const closed=Sys.FsCloseByteReader(self.Handles.Get(i));
+            if (Result.IsOk(closed) && Result.UnwrapOr(closed,false)) { self.Closes+=1; }
+            else { ok=false; }
+        }
+        self.Handles=List.New(); self.Shards=List.New(); self.Ranges=List.New();
+        self.Cache=List.New(); self.CacheOffsets=List.New();
+        if (!ok) { self.Error="CloseFailed"; }
+        return ok;
+    }
+    fn Poison(code:string)->ModelRangeResult {
+        self.Error=code;
+        if (!self.Close()) { return Bad("CloseFailed"); }
+        return Bad(code);
+    }
+    fn AdmitShard(spec:ModelShardSpec)->string {
+        const opened=Sys.FsOpenByteReader(spec.Path);
+        if (!Result.IsOk(opened)) { return "OpenFailed"; }
+        const handle=Result.UnwrapOr(opened,0 as int64);
+        self.Handles.Push(handle);
+        if (!SizeMatches(handle,spec.FileBytes)) { return "FileSizeMismatch"; }
+        const first=self.ReadExact(handle,0,8);
+        if (first.Len()!=8) { return "PrefixReadFailed"; }
+        var length:int64=0; var factor:int64=1;
+        for i in 0..4 { length+=first[i] as int64*factor; factor*=256; }
+        for i in 4..8 { if (first[i]!=0) { return "HeaderLength"; } }
+        if (length<2 || length>self.MaxHeaderBytes as int64 || length>spec.FileBytes-8) { return "HeaderLength"; }
+        const header=self.ReadExact(handle,8,length);
+        if (header.Len() as int64!=length) { return "PrefixReadFailed"; }
+        const prefix=Bytes.New((length+8) as int32);
+        for i in 0..8 { prefix[i]=first[i]; }
+        for i in 0..header.Len() { prefix[i+8]=header[i]; }
+        if (RawDigest(prefix)!=spec.PrefixSha256 || !SizeMatches(handle,spec.FileBytes)) { return "PrefixIdentityMismatch"; }
+        const layout=SafeTensor.Inspect(prefix,spec.FileBytes,self.MaxHeaderBytes,self.MaxTensors);
+        self.Parsed+=1;
+        if (!layout.Ok) { return "Header:"+layout.Code; }
+        self.Shards.Push(new ShardIndex { Id:spec.Id, Role:spec.Role, Handle:handle, FileBytes:spec.FileBytes,
+            PrefixBytes:prefix.Len(), PrefixSha256:spec.PrefixSha256, Layout:layout });
+        return "";
+    }
+    fn AdmitRange(spec:ModelRangeSpec)->string {
+        for i in 0..self.Shards.Len() {
+            const shard=self.Shards.Get(i);
+            if (shard.Id==spec.ShardId && shard.Role==spec.Role) {
+                // No mutable descriptor or shape is returned beyond the session.
+                for j in 0..shard.Layout.Tensors.Len() {
+                    const tensor=shard.Layout.Tensors.Get(j);
+                    if (tensor.Name==spec.Tensor) {
+                        if (tensor.Dtype!=spec.Dtype || tensor.Shape.Len()!=spec.Shape.Len()) { return "TensorTypeOrShape"; }
+                        for k in 0..spec.Shape.Len() { if (tensor.Shape.Get(k)!=spec.Shape.Get(k)) { return "TensorTypeOrShape"; } }
+                        const width=Width(spec.Dtype);
+                        const elements=(tensor.End-tensor.Begin)/width as int64;
+                        if (spec.First>elements || spec.Count as int64>elements-spec.First) { return "WindowOutsideTensor"; }
+                        const offset=shard.Layout.DataStart+tensor.Begin+spec.First*width as int64;
+                        const raw=spec.Count*width;
+                        if (raw>self.MaxRangeBytes) { return "RangeByteBudget"; }
+                        self.Ranges.Push(new RangeIndex { Shard:i, Tensor:spec.Tensor, Dtype:spec.Dtype,
+                            First:spec.First, Count:spec.Count, Offset:offset, RawBytes:raw, Sha256:spec.Sha256 });
+                        self.CacheOffsets.Push(-1);
+                        return "";
+                    }
+                }
+                return "TensorNotFound";
+            }
+        }
+        return "ShardRoleNotFound";
+    }
+    // Exact predeclared range identity, never caller-updated digests. Each
+    // fetch validates the selected held prefix and payload, even cache hits.
+    pub fn Fetch(shardId:string,role:string,tensorName:string,dtype:string,first:int64,count:int32)->ModelRangeResult {
+        if (!self.Active) { return Bad("SessionClosed"); }
+        var found:int32=-1;
+        for i in 0..self.Ranges.Len() {
+            const range=self.Ranges.Get(i); const shard=self.Shards.Get(range.Shard);
+            if (shard.Id==shardId && shard.Role==role && range.Tensor==tensorName &&
+                range.Dtype==dtype && range.First==first && range.Count==count) { found=i; }
+        }
+        if (found<0) { return Bad("RangeNotAdmitted"); }
+        const selected=self.Ranges.Get(found); const file=self.Shards.Get(selected.Shard);
+        const handle=file.Handle; const fileBytes=file.FileBytes; const prefixBytes=file.PrefixBytes;
+        const prefixSha=file.PrefixSha256; const offset=selected.Offset; const rawBytes=selected.RawBytes; const rangeSha=selected.Sha256;
+        if (!self.CanRead(2,prefixBytes as int64+rawBytes as int64)) { return Bad("ReadBudget"); }
+        if (!SizeMatches(handle,fileBytes)) { return self.Poison("FileSizeMismatch"); }
+        const prefix=self.ReadExact(handle,0,prefixBytes as int64);
+        if (prefix.Len()!=prefixBytes || RawDigest(prefix)!=prefixSha) { return self.Poison("PrefixIdentityMismatch"); }
+        const raw=self.ReadExact(handle,offset,rawBytes as int64);
+        if (raw.Len()!=rawBytes || RawDigest(raw)!=rangeSha) { return self.Poison("RangeIdentityMismatch"); }
+        if (!SizeMatches(handle,fileBytes)) { return self.Poison("FileSizeMismatch"); }
+        var at=self.CacheOffsets.Get(found);
+        if (at<0) {
+            const decoded=Weight.DecodeRawFloatWords(dtype,count,raw);
+            if (!decoded.Ok || decoded.Values.Len()!=count) { return self.Poison("Decode:"+decoded.Code); }
+            if (count>self.MaxCacheElements-self.Cache.Len()) { return self.Poison("CacheBudget"); }
+            at=self.Cache.Len();
+            for i in 0..count { self.Cache.Push(decoded.Values.Get(i)); }
+            self.CacheOffsets.Set(found,at); self.Decoded+=1;
+        } else { self.Hits+=1; }
+        const values:List<float64> = List.New();
+        for i in 0..count { values.Push(self.Cache.Get(at+i)); }
+        return new ModelRangeResult { Ok:true, Code:"", Values:values };
+    }
+}
+fn EmptySession(maxHeaderBytes:int32,maxTensors:int32,maxRangeBytes:int32,maxCacheElements:int32,maxReadCalls:int64,maxReadBytes:int64)->VerifiedModelSession {
+    return new VerifiedModelSession { Active:true, Error:"", Shards:List.New(), Handles:List.New(), Ranges:List.New(),
+        CacheOffsets:List.New(), Cache:List.New(), MaxHeaderBytes:maxHeaderBytes, MaxTensors:maxTensors, MaxRangeBytes:maxRangeBytes,
+        MaxCacheElements:maxCacheElements, MaxReadCalls:maxReadCalls, MaxReadBytes:maxReadBytes,
+        ReadCalls:0, ReadBytes:0, Parsed:0, Decoded:0, Hits:0, Closes:0 };
+}
+// Bounded complete admission before fetch; caller must explicitly Close.
+pub fn OpenVerifiedModelSession(shards:List<ModelShardSpec>,ranges:List<ModelRangeSpec>,maxHeaderBytes:int32,maxTensors:int32,
+    maxRangeBytes:int32,maxCacheElements:int32,maxReadCalls:int64,maxReadBytes:int64)->VerifiedModelSession {
+    const s=EmptySession(maxHeaderBytes,maxTensors,maxRangeBytes,maxCacheElements,maxReadCalls,maxReadBytes);
+    if (shards.Len()<1 || shards.Len()>16 || ranges.Len()<1 || ranges.Len()>256 ||
+        maxHeaderBytes<2 || maxHeaderBytes>1048568 || maxTensors<1 || maxTensors>4096 ||
+        maxRangeBytes<1 || maxRangeBytes>1048576 || maxCacheElements<1 || maxCacheElements>1048576 ||
+        maxReadCalls<1 || maxReadCalls>65536 || maxReadBytes<1 || maxReadBytes>1073741824) {
+        s.Poison("InvalidBudget"); return s;
+    }
+    for i in 0..shards.Len() {
+        const a=shards.Get(i);
+        if (!NameValid(a.Id) || !RoleValid(a.Role) || !NameValid(a.Path) || a.FileBytes<10 || !Digest(a.PrefixSha256)) {
+            s.Poison("InvalidShard"); return s;
+        }
+        for j in 0..i { if (a.Id==shards.Get(j).Id || a.Path==shards.Get(j).Path) { s.Poison("DuplicateShard"); return s; } }
+    }
+    var elements:int64=0;
+    for i in 0..ranges.Len() {
+        const a=ranges.Get(i); const width=Width(a.Dtype);
+        if (!NameValid(a.ShardId) || !RoleValid(a.Role) || !NameValid(a.Tensor) || !Digest(a.Sha256) ||
+            width==0 || a.First<0 || a.Count<1 || a.Count>maxRangeBytes/width || a.Shape.Len()<1 || a.Shape.Len()>16) {
+            s.Poison("InvalidRange"); return s;
+        }
+        for j in 0..a.Shape.Len() { if (a.Shape.Get(j)<1 || a.Shape.Get(j)>281474976710655) { s.Poison("InvalidRange"); return s; } }
+        elements+=a.Count as int64;
+        if (elements>maxCacheElements as int64) { s.Poison("CacheBudget"); return s; }
+        for j in 0..i {
+            const b=ranges.Get(j);
+            if (a.ShardId==b.ShardId && a.Role==b.Role && a.Tensor==b.Tensor && a.Dtype==b.Dtype && a.First==b.First && a.Count==b.Count) {
+                s.Poison("DuplicateRange"); return s;
+            }
+        }
+    }
+    for i in 0..shards.Len() {
+        const error=s.AdmitShard(shards.Get(i)); if (error!="") { s.Poison(error); return s; }
+    }
+    for i in 0..ranges.Len() {
+        const error=s.AdmitRange(ranges.Get(i)); if (error!="") { s.Poison(error); return s; }
+    }
+    return s;
+}

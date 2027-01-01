@@ -1,0 +1,103 @@
+import FileSystem;
+import "../src/WeightWindow.wang" as Weight;
+import "../src/VerifiedModelSession.wang" as Session;
+class Fixture { A:string; B:string; }
+fn BytesFor(header:string,which:int32)->bytes {
+    const h=header.AsBytes(); const result=Bytes.New(8+h.Len()+8);
+    Assert(h.Len()<256); result[0]=h.Len()%256;
+    for i in 0..h.Len() { result[8+i]=h[i]; }
+    const at=8+h.Len();
+    if (which==0) {
+        result[at]=128; result[at+1]=63; result[at+2]=0; result[at+3]=64;
+        result[at+4]=64; result[at+5]=64; result[at+6]=128; result[at+7]=192;
+    } else {
+        result[at]=0; result[at+1]=0; result[at+2]=192; result[at+3]=63;
+        result[at+4]=0; result[at+5]=0; result[at+6]=0; result[at+7]=192;
+    }
+    return result;
+}
+fn ABytes()->bytes { return BytesFor(r#"{"w":{"dtype":"BF16","shape":[2,2],"data_offsets":[0,8]}}"#,0); }
+fn BBytes()->bytes { return BytesFor(r#"{"w":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#,1); }
+fn Save(path:string,data:bytes) { Assert(Json.AsBool(Json.Get(Sys.FsWriteByteBuf(path,data),"ok"))); }
+fn Make()->Fixture {
+    // Actual witness runs only in an isolated owned project. No existing
+    // file is overwritten; later mutation is of this test's own fixture.
+    const folder=FileSystem.temp_dir("model-session-owned");
+    var root=FileSystem.root().Replace("\\","/"); if (!root.EndsWith("/")) { root+="/"; }
+    const owned=root+".wang-tmp/model-session-owned-";
+    Assert(folder.StartsWith(owned) && folder.Len()>owned.Len() && folder.Split("/").Len()==root.Split("/").Len()+1);
+    Assert(!folder.Contains("\\") && !folder.Contains("/../"));
+    const a=folder+"/A.bin"; const b=folder+"/B.bin";
+    Assert(!FileSystem.exists(a)); Assert(!FileSystem.exists(b));
+    Save(a,ABytes()); Save(b,BBytes());
+    return new Fixture { A:a, B:b };
+}
+fn Shards(f:Fixture)->List<Session.ModelShardSpec> {
+    const values:List<Session.ModelShardSpec> = List.New();
+    values.Push(new Session.ModelShardSpec { Id:"a", Role:"Talker", Path:f.A, FileBytes:73, PrefixSha256:"5d7285333f788cb39c8bc149038f7cd509f487ba4549b70cee1de77c400dbf90" });
+    values.Push(new Session.ModelShardSpec { Id:"b", Role:"Codec", Path:f.B, FileBytes:70, PrefixSha256:"7f262a7a9c1fa585ab3e1ccf394f378615896cff7460e1073dcfca831773fb7d" });
+    return values;
+}
+fn RangeA(first:int64,hash:string,dtype:string)->Session.ModelRangeSpec {
+    const shape:List<int64> = List.New(); shape.Push(2); shape.Push(2);
+    return new Session.ModelRangeSpec { ShardId:"a", Role:"Talker", Tensor:"w", Dtype:dtype, Shape:shape, First:first, Count:2, Sha256:hash };
+}
+fn Ranges()->List<Session.ModelRangeSpec> {
+    const values:List<Session.ModelRangeSpec> = List.New();
+    values.Push(RangeA(0,"54114f538801f6678fbd079c23daf4084457385ab206deba2abd70d219cde832","BF16"));
+    values.Push(RangeA(2,"5794e1de15017662692317be9553646afd1365a116259dbabe32666e7b1321fc","BF16"));
+    const shape:List<int64> = List.New(); shape.Push(2);
+    values.Push(new Session.ModelRangeSpec { ShardId:"b", Role:"Codec", Tensor:"w", Dtype:"F32", Shape:shape, First:0, Count:2, Sha256:"252b3318179cc24998f3670913d52d39085cf65b0dfa98fa523ffeab4b6683fe" });
+    return values;
+}
+fn Start(f:Fixture,calls:int64,cache:int32)->Session.VerifiedModelSession {
+    return Session.OpenVerifiedModelSession(Shards(f),Ranges(),4096,4,16,cache,calls,1024);
+}
+@Test
+fn TwoShardRoleIdentityAndCacheReuseWithExactReads() {
+    const f=Make(); const s=Start(f,12,6);
+    Assert(s.IsActive()); AssertEq(s.HeaderParseCount(),2); AssertEq(s.ReadCallCount(),4); AssertEq(s.ExactReadByteCount(),127);
+    AssertEq(s.Fetch("a","Codec","w","BF16",0,2).Code,"RangeNotAdmitted"); AssertEq(s.ReadCallCount(),4);
+    const a=s.Fetch("a","Talker","w","BF16",0,2);
+    Assert(a.Ok); AssertEq(a.Values.Get(0),1.0); AssertEq(a.Values.Get(1),2.0); a.Values.Set(0,99.0);
+    const b=s.Fetch("b","Codec","w","F32",0,2);
+    Assert(b.Ok); AssertEq(b.Values.Get(0),1.5); AssertEq(b.Values.Get(1),-2.0);
+    const again=s.Fetch("a","Talker","w","BF16",0,2);
+    Assert(again.Ok); AssertEq(again.Values.Get(0),1.0); AssertEq(again.Values.Get(1),2.0);
+    const other=s.Fetch("a","Talker","w","BF16",2,2);
+    Assert(other.Ok); AssertEq(other.Values.Get(0),3.0); AssertEq(other.Values.Get(1),-4.0);
+    AssertEq(s.HeaderParseCount(),2); AssertEq(s.DecodeCount(),3); AssertEq(s.CacheHitCount(),1);
+    AssertEq(s.CachedElementCount(),6); AssertEq(s.ReadCallCount(),12); AssertEq(s.ExactReadByteCount(),404);
+    AssertEq(s.Fetch("a","Talker","w","BF16",0,2).Code,"ReadBudget");
+    Assert(s.Close()); Assert(s.Close()); Assert(!s.IsActive()); AssertEq(s.ClosedHandleCount(),2); AssertEq(s.CachedElementCount(),0);
+    AssertEq(s.Fetch("a","Talker","w","BF16",0,2).Code,"SessionClosed");
+}
+@Test
+fn SameExtentCachedPayloadAndPrefixMutationPoison() {
+    const f=Make(); const s=Start(f,12,6);
+    Assert(s.Fetch("a","Talker","w","BF16",0,2).Ok);
+    const altered=ABytes(); altered[65]=0; Save(f.A,altered);
+    const stale=s.Fetch("a","Talker","w","BF16",0,2);
+    AssertEq(stale.Code,"RangeIdentityMismatch"); AssertEq(stale.Values.Len(),0); Assert(!s.IsActive());
+    AssertEq(s.DecodeCount(),1); AssertEq(s.CacheHitCount(),0); AssertEq(s.ReadCallCount(),8); AssertEq(s.ExactReadByteCount(),265);
+    AssertEq(s.ClosedHandleCount(),2); AssertEq(s.CachedElementCount(),0);
+    Save(f.A,ABytes()); const again=Start(f,12,6);
+    const prefix=BBytes(); prefix[8]=91; Save(f.B,prefix);
+    AssertEq(again.Fetch("b","Codec","w","F32",0,2).Code,"PrefixIdentityMismatch");
+    AssertEq(again.ReadCallCount(),5); AssertEq(again.ExactReadByteCount(),189); AssertEq(again.ClosedHandleCount(),2);
+}
+@Test
+fn TypedAdmissionAndReadCacheBounds() {
+    const f=Make(); const tooSmall=Start(f,12,5);
+    AssertEq(Weight.DecodeRawFloatWords("I32",1,Bytes.New(4)).Code,"InvalidFloatExtent");
+    AssertEq(Weight.DecodeRawFloatWords("F32",2,Bytes.New(4)).Code,"WindowExtentMismatch");
+    const nonfinite=Bytes.New(4); nonfinite[2]=128; nonfinite[3]=127;
+    AssertEq(Weight.DecodeRawFloatWords("F32",1,nonfinite).Code,"NonFiniteWeight");
+    AssertEq(tooSmall.StatusCode(),"CacheBudget"); AssertEq(tooSmall.ReadCallCount(),0); AssertEq(tooSmall.ClosedHandleCount(),0);
+    const bad:List<Session.ModelRangeSpec> = List.New();
+    bad.Push(RangeA(0,"54114f538801f6678fbd079c23daf4084457385ab206deba2abd70d219cde832","F16"));
+    const wrong=Session.OpenVerifiedModelSession(Shards(f),bad,4096,4,16,6,12,1024);
+    AssertEq(wrong.StatusCode(),"TensorTypeOrShape"); AssertEq(wrong.HeaderParseCount(),2); AssertEq(wrong.ClosedHandleCount(),2);
+    const short=Start(f,5,6); Assert(short.IsActive()); AssertEq(short.Fetch("a","Talker","w","BF16",0,2).Code,"ReadBudget");
+    AssertEq(short.ReadCallCount(),4); AssertEq(short.DecodeCount(),0); Assert(short.Close()); AssertEq(short.ClosedHandleCount(),2);
+}
