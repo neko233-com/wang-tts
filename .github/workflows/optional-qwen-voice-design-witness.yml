@@ -163,6 +163,21 @@ jobs:
                       os.kill(p.pid,signal.SIGKILL)
                       p.wait(timeout=5)
                       raise Refusal("owned-group-missing")
+          def record_rss_sample(p,status,row,cap):
+              m=re.search(r"^VmHWM:\s+(\d+) kB$",status,re.M)
+              if m is None:
+                  # Linux can remove a task's mm/VmHWM immediately before its exit
+                  # becomes waitable. Confirm the exact unreaped child terminal state;
+                  # a live missing field never bypasses the sampled guard.
+                  for attempt in range(6):
+                      if observed_exit(p):
+                          row["rss_terminal_field_absent"]=True
+                          return
+                      if attempt<5:time.sleep(0.01)
+                  raise Refusal("rss-observation-unavailable")
+              high=int(m.group(1))
+              row["sampled_rss_high_water_kib"]=max(row["sampled_rss_high_water_kib"],high)
+              need(high<=cap,"rss-sampled-cap")
           def run(label,argv,seconds,cap=1048576,accept_nonzero=False,rss_cap_kib=None):
               receipt["stage"]=label;deadline=time.monotonic()+seconds
               p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
@@ -178,17 +193,6 @@ jobs:
                       except ChildProcessError:
                           identity_known=False;raise Refusal("child-identity-lost")
                       if exited and not sel.get_map():break
-                      now=time.monotonic();need(now<deadline,"child-deadline")
-                      if now>=next_disk:
-                          disk();next_disk=now+0.5
-                          if rss_cap_kib is not None and not exited:
-                              try:status=pathlib.Path("/proc/"+str(p.pid)+"/status").read_text()
-                              except FileNotFoundError:
-                                  need(observed_exit(p),"rss-process-identity");status=""
-                              if status:
-                                  m=re.search(r"^VmHWM:\s+(\d+) kB$",status,re.M)
-                                  need(m is not None,"rss-observation-unavailable")
-                                  high=int(m.group(1));row["sampled_rss_high_water_kib"]=max(row["sampled_rss_high_water_kib"],high)
           WANG_QWEN_WORKER_2
       - name: Stage exact worker segment 3
         shell: bash
@@ -198,7 +202,15 @@ jobs:
           test -d "$owned" && test ! -L "$owned"
           test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
           cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_3'
-                                  need(high<=rss_cap_kib,"rss-sampled-cap")
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:
+                          disk();next_disk=now+0.5
+                          if rss_cap_kib is not None and not exited:
+                              try:status=pathlib.Path("/proc/"+str(p.pid)+"/status").read_text()
+                              except FileNotFoundError:
+                                  need(observed_exit(p),"rss-process-identity");status=""
+                              if status:
+                                  record_rss_sample(p,status,row,rss_cap_kib)
                       for key,_ in sel.select(0.1):
                           try:b=os.read(key.fileobj.fileno(),65536)
                           except BlockingIOError:continue
@@ -385,7 +397,7 @@ jobs:
           set -eu
           owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
-          printf '%s  %s\n' '4ab611f672bda17b0e597072305d24391d40c11f5aba1b8d54ccbe9a0e8b1f50' "$owned/worker.py" | sha256sum -c -
+          printf '%s  %s\n' '0a6a215659fd16d308ab8b4f1bcc9656f323516c7c191c746b4a6f61aeac3615' "$owned/worker.py" | sha256sum -c -
           python3.12 -I "$owned/worker.py"
       - name: Retain only bounded redacted JSON evidence
         if: always()
