@@ -91,3 +91,7 @@ CWANG=0 wang build-bin cli/Main.wang --backend native --no-plugins -o build-nati
 ```
 
 请使用自己专用的新输出目录。`plan` 只读取明确提供的有界本地清单，重复 ID、非法格式、预算超限和不支持的命令原子拒绝；输出结构化任务计划及确定性的非保密条件指纹，不输出台词或音色描述。不执行语音合成、ASR、模型推理或联网。`inspect-pcm <batch-manifest> <job-id> <raw-q31-file> <silence-abs-q31>` 对明确提供的有界原始 PCM 文件计算字节 SHA256 和客观 Q31 指标，绑定已校验的任务条件，不代表音色、台词、提供方或语义正确性。详见 [PCM 检查契约](docs/PcmInspection.md)。新增只读 `resume` / `verify-reuse` 使用调用方明确持有的有界 checkpoint、独立预期 producer 命名空间、任务条件及实际重新计算的 PCM 字节 SHA；元数据相符仅列为待检查，不代表已验证，不自动写入缓存、执行合成或验证提供方。详见 [断点续跑契约和样例](docs/ResumeCli.md)。`record-artifact` 校验明确的原 checkpoint 与旧记录 SHA，真实检查当前 PCM，输出规范化下一份 checkpoint 文本及 SHA，交由调用方进行 CAS 保存；CLI 不自动写入或覆盖。详见 [记录任务产物契约](docs/CheckpointRecord.md)。`evaluate` 绑定实际客观 PCM 指标、独立预期任务/模型 SHA、调用方明确提供的有界输出/比较文件的真实字节身份；不执行模型、不信任标签/置信度、不解读输出内容，语义结论始终 Unknown。详见 [评估证据契约及虚构样例](docs/EvaluateCli.md)。本轮实际新增 12 项模块执行、9 项真实源码 CLI 进程、一次原生构建及 6 项原生源码一致性进程；未重复旧套件或执行真实模型。实际新增 12 项模块执行、7 项源码 CLI 进程、一次本地原生构建和 7 项直接原生进程，包括对测试调用方自己保存的新临时 checkpoint 再执行 verify-reuse，原 checkpoint 未变。未声称持久化写入、实际模型或提供方。实际新增 9 项模块执行、9 项源码 CLI 进程、一次原生构建和 7 项独立原生进程（6 项源码输出一致，1 项原有检查兼容性验证），未重复旧套件。本轮新增 9 项模块测试、8 项真实源码 CLI 进程、一次本地原生构建、6 项独立原生进程验收（5 项源码输出一致及 1 项原有 plan 兼容性校验）；未重复旧套件或发布二进制。此前实际 Wang 1.1.0 macOS ARM64 CWANG=0：12 项模块增量测试、9 项真实源码 CLI 进程通过，另一次原生 Mach-O 可执行文件构建及 6 项独立原生进程验收通过，输出 JSON 与源码逐字节一致，退出码也一致。临时二进制已清理，未发布可执行程序、安装或验证其他平台及真实语音。
+
+### 可选独立 ASR 开发者参考
+
+隔离的免费托管环境中，Whisper tiny CPU 对一条原创合成语句真实转录，归一化 7 个词零错误，CLI 推理实测 1.706 秒。见[独立 ASR 实测](docs/ExternalAsrWitness.md)。不代表 Wang 原生推理、通用准确率、音质/情感评估或生产运行时依赖；产品 `evaluate` 的语义结论仍为 `Unknown`。
