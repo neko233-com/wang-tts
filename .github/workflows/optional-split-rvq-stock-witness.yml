@@ -1,0 +1,289 @@
+name: Optional Split RVQ stock reference witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-wang-tts-direct-witness
+  cancel-in-progress: false
+jobs:
+  local-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Admit exact public workflow and create owned script staging
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/wang-tts
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          python3.12 -I -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["id"]==1520327417 and r["private"] is False and r["default_branch"]=="main"'
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-split-rvq-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$owned"
+          test ! -L "$owned"
+      - name: Stage exact worker segment 1
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-split-rvq-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test ! -e "$owned/worker.py"
+          cat > "$owned/worker.py" <<'WANG_SPLIT_RVQ_WORKER_1'
+          import hashlib,json,zipfile,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tarfile,tempfile,time,urllib.parse,urllib.request
+          SOURCE="// Pure numeric residual vector quantization decoder reference.\n// Caller supplies selected embedding sums and corresponding usage scalars.\npub class SplitRvqGeometry {\n    Frames: int32;\n    Groups: int32;\n    SemanticGroups: int32;\n    CodebookSize: int32;\n    Dimension: int32;\n    OutputChannels: int32;\n    Epsilon: float64;\n}\npub class SplitRvqResult {\n    Ok: bool;\n    Code: string;\n    Frames: int32;\n    Channels: int32;\n    Values: List<float64>;\n}\nfn Failure(code:string)->SplitRvqResult {\n    return new SplitRvqResult { Ok:false, Code:code, Frames:0, Channels:0, Values:List.New() };\n}\nfn Valid(v:float64)->bool {\n    if (v!=v) { return false; }\n    return v>=-1000000000000.0 && v<=1000000000000.0;\n}\nfn Finite(values:List<float64>)->bool {\n    for i in 0..values.Len() { if (!Valid(values.Get(i))) { return false; } }\n    return true;\n}\nfn ValidGeometry(g:SplitRvqGeometry)->bool {\n    return g.Frames>=1 && g.Frames<=4096 && g.Groups>=2 && g.Groups<=64 &&\n        g.SemanticGroups>=1 && g.SemanticGroups<g.Groups && g.CodebookSize>=1 && g.CodebookSize<=65536 &&\n        g.Dimension>=1 && g.Dimension<=4096 && g.OutputChannels>=1 && g.OutputChannels<=4096 &&\n        g.Epsilon==g.Epsilon && g.Epsilon>=0.000000000001 && g.Epsilon<=1.0;\n}\nfn Extent(g:SplitRvqGeometry,codes:List<int64>,selectedSums:List<float64>,usage:List<float64>,\n    semanticProjection:List<float64>,acousticProjection:List<float64>,maxElements:int64,maxWork:int64)->string {\n    if (!ValidGeometry(g) || maxElements<1 || maxElements>1048576 || maxWork<1 || maxWork>16777216) { return \"InvalidGeometryOrBudget\"; }\n    const count=g.Frames as int64*g.Groups as int64; const dim=g.Dimension as int64; const channels=g.OutputChannels as int64;\n    const selected=count*dim; const weights=channels*dim; const output=g.Frames as int64*channels;\n    if (codes.Len() as int64!=count || usage.Len() as int64!=count || selectedSums.Len() as int64!=selected ||\n        semanticProjection.Len() as int64!=weights || acousticProjection.Len() as int64!=weights) { return \"InvalidExtent\"; }\n    // Logical live numeric inputs, two active split vectors and final output.\n    if (2*count+selected+2*weights+2*dim+output>maxElements) { return \"ElementBudget\"; }\n    // Each scalar division and accumulation, each projection multiply-add,\n    // and the final independent split addition. No hidden full-table read.\n    if (2*selected+2*output*dim+output>maxWork) { return \"WorkBudget\"; }\n    for i in 0..codes.Len() { if (codes.Get(i)<0 || codes.Get(i)>=g.CodebookSize as int64) { return \"InvalidCode\"; } }\n    if (!Finite(selectedSums) || !Finite(usage) || !Finite(semanticProjection) || !Finite(acousticProjection)) { return \"InvalidValue\"; }\n    return \"\";\n}\n// Token-major [frames,groups,dimension] selected embedding_sum rows and\n// [frames,groups] cluster_usage. Codes and rows are caller-owned numeric\n// inputs; no assertion that a row is authentic to a vendor checkpoint.\n// Each split dequantizes with embedding_sum / max(usage,epsilon), sums in\n// group order, independently projects with [out,dimension] biasless 1x1\n// matrices, and only then adds the two projected vectors.\npub fn DecodeSplitResidualRows(codes:List<int64>,selectedSums:List<float64>,usage:List<float64>,\n    semanticProjection:List<float64>,acousticProjection:List<float64>,g:SplitRvqGeometry,\n    maxElements:int64,maxWork:int64)->SplitRvqResult {\n    const error=Extent(g,codes,selectedSums,usage,semanticProjection,acousticProjection,maxElements,maxWork);\n    if (error!=\"\") { return Failure(error); }\n    const semantic:List<float64> = List.New(); const acoustic:List<float64> = List.New();\n    for j in 0..g.Dimension { semantic.Push(0.0); acoustic.Push(0.0); }\n    const output:List<float64> = List.New();\n    for frame in 0..g.Frames {\n        for j in 0..g.Dimension { semantic.Set(j,0.0); acoustic.Set(j,0.0); }\n        for group in 0..g.Groups {\n            const row=frame*g.Groups+group;\n            var denominator=usage.Get(row);\n            if (denominator<g.Epsilon) { denominator=g.Epsilon; }\n            for j in 0..g.Dimension {\n                const value=selectedSums.Get(row*g.Dimension+j)/denominator;\n                if (!Valid(value)) { return Failure(\"DequantValue\"); }\n                if (group<g.SemanticGroups) {\n                    const total=semantic.Get(j)+value;\n                    if (!Valid(total)) { return Failure(\"SplitSumValue\"); }\n                    semantic.Set(j,total);\n                } else {\n                    const total=acoustic.Get(j)+value;\n                    if (!Valid(total)) { return Failure(\"SplitSumValue\"); }\n                    acoustic.Set(j,total);\n                }\n            }\n        }\n        for channel in 0..g.OutputChannels {\n            var first=0.0; var rest=0.0;\n            for j in 0..g.Dimension {\n                const at=channel*g.Dimension+j;\n                first+=semantic.Get(j)*semanticProjection.Get(at);\n                rest+=acoustic.Get(j)*acousticProjection.Get(at);\n                if (!Valid(first) || !Valid(rest)) { return Failure(\"ProjectionValue\"); }\n            }\n            const value=first+rest;\n            if (!Valid(value)) { return Failure(\"OutputValue\"); }\n            output.Push(value);\n        }\n    }\n    return new SplitRvqResult { Ok:true, Code:\"\", Frames:g.Frames, Channels:g.OutputChannels, Values:output };\n}\n// Source-derived selected-row layout of the 12Hz codec: 1 semantic + 15\n// acoustic, 2048 IDs, min usage 1e-5. Dimensions remain explicit caller\n// reference geometry rather than an assumed checkpoint configuration.\npub fn DecodeQwen12HzSelectedRvqReference(codes:List<int64>,selectedSums:List<float64>,usage:List<float64>,\n    semanticProjection:List<float64>,acousticProjection:List<float64>,frames:int32,dimension:int32,channels:int32,\n    maxElements:int64,maxWork:int64)->SplitRvqResult {\n    const geometry=new SplitRvqGeometry { Frames:frames, Groups:16, SemanticGroups:1, CodebookSize:2048,\n        Dimension:dimension, OutputChannels:channels, Epsilon:0.00001 };\n    return DecodeSplitResidualRows(codes,selectedSums,usage,semanticProjection,acousticProjection,geometry,maxElements,maxWork);\n}\n"
+          TEST="import \"../src/SplitRvq.wang\" as Rvq;\nfn Pair(a:float64,b:float64)->List<float64> { const values:List<float64> = List.New(); values.Push(a); values.Push(b); return values; }\nfn Triple(a:float64,b:float64,c:float64)->List<float64> { const values=Pair(a,b); values.Push(c); return values; }\nfn Quad(a:float64,b:float64,c:float64,d:float64)->List<float64> { const values=Triple(a,b,c); values.Push(d); return values; }\nfn Codes(n:int32)->List<int64> { const values:List<int64> = List.New(); for i in 0..n { values.Push((i%3) as int64); } return values; }\nfn Near(a:float64,b:float64) { Assert(Math.Abs(a-b)<0.00000001); }\n@Test\nfn QwenSixteenGroupSplitProjectionAndClamp() {\n    const codes=Codes(32); const sums:List<float64> = List.New(); const usage:List<float64> = List.New();\n    for frame in 0..2 {\n        for group in 0..16 {\n            if (frame==0 && group==0) { sums.Push(2.0); sums.Push(4.0); usage.Push(2.0); }\n            else if (frame==1 && group==0) { sums.Push(0.00001); sums.Push(-0.00002); usage.Push(-3.0); }\n            else if (frame==0) { sums.Push(0.5); sums.Push(1.0); usage.Push(1.0); }\n            else { sums.Push(2.0); sums.Push(4.0); usage.Push(4.0); }\n        }\n    }\n    const semantic=Quad(2.0,0.0,0.0,3.0); const acoustic=Quad(0.0,1.0,1.0,0.0);\n    const result=Rvq.DecodeQwen12HzSelectedRvqReference(codes,sums,usage,semantic,acoustic,2,2,2,144,148);\n    Assert(result.Ok); AssertEq(result.Frames,2); AssertEq(result.Channels,2); AssertEq(result.Values.Len(),4);\n    Near(result.Values.Get(0),17.0); Near(result.Values.Get(1),13.5);\n    Near(result.Values.Get(2),17.0); Near(result.Values.Get(3),1.5);\n    Near(usage.Get(16),-3.0); Near(sums.Get(32),0.00001);\n    AssertEq(Rvq.DecodeQwen12HzSelectedRvqReference(codes,sums,usage,semantic,acoustic,2,2,2,143,148).Code,\"ElementBudget\");\n    AssertEq(Rvq.DecodeQwen12HzSelectedRvqReference(codes,sums,usage,semantic,acoustic,2,2,2,144,147).Code,\"WorkBudget\");\n}\n@Test\nfn GenericSplitSeparateProjectionAndExactBudgets() {\n    const geometry=new Rvq.SplitRvqGeometry { Frames:1, Groups:3, SemanticGroups:2, CodebookSize:3, Dimension:1, OutputChannels:2, Epsilon:0.00001 };\n    const codes=Codes(3); const sums=Triple(4.0,9.0,5.0); const usage=Triple(2.0,3.0,1.0);\n    const semantic=Pair(2.0,-1.0); const acoustic=Pair(3.0,4.0);\n    const result=Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,12);\n    Assert(result.Ok); AssertEq(result.Values.Len(),2); Near(result.Values.Get(0),25.0); Near(result.Values.Get(1),15.0);\n    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,16,12).Code,\"ElementBudget\");\n    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,11).Code,\"WorkBudget\");\n    codes.Set(2,3); AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,12).Code,\"InvalidCode\");\n    codes.Set(2,2); geometry.Epsilon=0.0;\n    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,12).Code,\"InvalidGeometryOrBudget\");\n}\n@Test\nfn InvalidExtentAndAtomicLateNumericRefusal() {\n    const geometry=new Rvq.SplitRvqGeometry { Frames:2, Groups:2, SemanticGroups:1, CodebookSize:3, Dimension:1, OutputChannels:1, Epsilon:0.00001 };\n    const codes=Codes(4); const sums=Quad(1.0,1.0,1000000000000.0,1.0); const usage=Quad(1.0,1.0,1.0,1.0);\n    const semantic:List<float64> = List.New(); semantic.Push(2.0);\n    const acoustic:List<float64> = List.New(); acoustic.Push(1.0);\n    const late=Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,18,14);\n    AssertEq(late.Code,\"ProjectionValue\"); AssertEq(late.Values.Len(),0); AssertEq(late.Frames,0);\n    usage.Set(2,0.0);\n    const dequant=Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,18,14);\n    AssertEq(dequant.Code,\"DequantValue\"); AssertEq(dequant.Values.Len(),0);\n    usage.Set(2,1000000000001.0);\n    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,18,14).Code,\"InvalidValue\");\n    AssertEq(Rvq.DecodeSplitResidualRows(codes,Pair(1.0,1.0),usage,semantic,acoustic,geometry,18,14).Code,\"InvalidExtent\");\n}\n"
+          SOURCE_SHA="7740f037b5e3022161b41e2d157f9f5bf8dff361f0b5a739367bccca5bb4ed1b"
+          TEST_SHA="4f82d2c4646f66ea39805c17fae9eea7f921dd19eb99cbc73766b6469ec80131"
+          RELEASE="https://github.com/neko233-com/wang-lang/releases/download/v1.1.0/"
+          ARCHIVE="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          ARCHIVE_BYTES=38791382
+          ARCHIVE_SHA="9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"
+          ARCHIVE_TERMINAL="/github-production-release-asset/1485867597/ca795d37-1043-40b7-9e35-e00923f9d99c"
+          PACKAGE_RECEIPT="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          PACKAGE_RECEIPT_SHA="5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b"
+          PACKAGE_RECEIPT_TERMINAL="/github-production-release-asset/1485867597/ecf4b26d-ae16-453c-ac6b-eaad1aa48b28"
+          BINARY_SHA="63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"
+          BINARY_BYTES=110468080
+          GIB=1024**3
+          DISK_CAP=512*1024**2
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/wang-tts" and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-split-rvq-witness.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-split-rvq-stock-",dir=runner_temp))
+          project=root/"project";project.mkdir()
+          receipt={"format":"wang-tts-split-rvq-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"source_sha256":SOURCE_SHA,"test_sha256":TEST_SHA,"toolchain":"official Wang 1.1.0 stock CWANG=0 Linux x64","scope":"Three selected tiny split-RVQ reference tests, each Source/WBC/native, original inline numeric data only. No vendor weights/model/audio or checkpoint acquisition.","commands":[],"modes":{},"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","CWANG":"0","XDG_CACHE_HOME":str(root/"cache"),"XDG_CONFIG_HOME":str(root/"config")}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000),"stdout_excerpt":bytes(buf[0][:4096]).decode("utf-8","replace").replace(str(root),"<owned>"),"stderr_excerpt":bytes(buf[1][:4096]).decode("utf-8","replace").replace(str(root),"<owned>")})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,path):self.path=path;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1;u=urllib.parse.urlsplit(newurl)
+                  need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="github.com" and u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.path==self.path and not u.username and not u.password and u.port in (None,443),"release-redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(name,n,digest,terminal):
+              receipt["stage"]="acquire-"+name
+              redirect=Redirect(terminal);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              dest=root/name;h=hashlib.sha256();total=0;deadline=time.monotonic()+90
+              with opener.open(urllib.request.Request(RELEASE+name,headers={"User-Agent":"wang-tts-stock-nfc-witness/1","Accept-Encoding":"identity"}),timeout=20) as r,dest.open("xb") as f:
+                  u=urllib.parse.urlsplit(r.url);need(r.status==200 and redirect.count==1 and u.hostname=="release-assets.githubusercontent.com" and u.path==terminal and r.headers.get("Content-Length")==str(n),"release-terminal")
+                  while True:
+                      need(time.monotonic()<deadline,"release-deadline")
+                      data=r.read(min(1024*1024,n-total+1))
+                      if not data:break
+                      total+=len(data);need(total<=n,"release-extent");h.update(data);f.write(data)
+              need(total==n and h.hexdigest()==digest,"release-integrity");disk()
+              return dest
+          def extract_wang(archive):
+              dest=root/"wang";selected=0;expanded=0
+              with tarfile.open(archive,"r:gz") as tar:
+                  for entry in tar:
+                      p=pathlib.PurePosixPath(entry.name)
+                      need(not p.is_absolute() and ".." not in p.parts and (entry.isfile() or entry.isdir()),"archive-member")
+                      if entry.isfile():expanded+=entry.size;need(expanded<=256*1024**2,"archive-expanded-cap")
+                      if p.name=="wang" and entry.isfile():
+                          selected+=1;need(selected==1 and entry.size==BINARY_BYTES,"binary-extent")
+                          h=hashlib.sha256();total=0
+                          with tar.extractfile(entry) as stream,dest.open("xb") as out:
+                              while True:
+                                  data=stream.read(1024*1024)
+                                  if not data:break
+          WANG_SPLIT_RVQ_WORKER_1
+      - name: Stage exact worker segment 2
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-split-rvq-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_SPLIT_RVQ_WORKER_2'
+                                  total+=len(data);need(total<=BINARY_BYTES,"binary-extent");h.update(data);out.write(data)
+                          need(total==BINARY_BYTES and h.hexdigest()==BINARY_SHA,"binary-integrity")
+              need(selected==1,"binary-identity")
+              with dest.open("rb") as f:header=f.read(20)
+              need(header[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",header,18)[0]==62,"binary-architecture")
+              dest.chmod(0o700);disk();return dest
+          def machine_result(raw,mode,names):
+              def unique_pairs(pairs):
+                  value={}
+                  for key,item in pairs:
+                      need(key not in value,"machine-duplicate-key")
+                      value[key]=item
+                  return value
+              def invalid_constant(value):
+                  need(False,"machine-json-constant")
+              d=json.loads(raw.decode("utf8",errors="strict"),object_pairs_hook=unique_pairs,parse_constant=invalid_constant)
+              need(type(d) is dict and d.get("format")=="wang-tests-result/1" and d.get("ok") is True and d.get("scope")==("executed-vm-tests" if mode=="Source" else "executed-wbc-tests") and d.get("diagnostics")==[],"machine-mode")
+              counts=d.get("counts")
+              expected={"files":1,"passed":len(names),"failed":0,"skipped":0,"unsupported":0,"total":len(names)}
+              need(type(counts) is dict and counts==expected and all(type(v) is int for v in counts.values()),"machine-counts")
+              files=d.get("files")
+              need(type(files) is list and len(files)==1 and type(files[0]) is dict,"machine-files")
+              file=files[0];file_counts=file.get("counts")
+              need(file.get("status")=="pass" and file.get("diagnostics")==[] and file.get("excluded")==[] and type(file_counts) is dict and file_counts=={k:v for k,v in expected.items() if k!="files"} and all(type(v) is int for v in file_counts.values()),"machine-file")
+              rows=file.get("cases")
+              need(type(rows) is list and len(rows)==len(names) and all(type(r) is dict and type(r.get("name")) is str and r.get("status")=="pass" and r.get("diagnostics")==[] and r.get("output")=="" and r.get("skip_reason") is None for r in rows) and {r["name"] for r in rows}==names,"machine-cases")
+              return {"scope":d["scope"],"counts":counts,"cases":sorted(r["name"] for r in rows)}
+          try:
+              need(shutil.disk_usage(root).free>=2*GIB,"free-scratch")
+              need(sha(SOURCE.encode())==SOURCE_SHA and sha(TEST.encode())==TEST_SHA,"candidate-integrity")
+              (project/"src").mkdir();(project/"tests").mkdir()
+              (project/"src/SplitRvq.wang").write_bytes(SOURCE.encode())
+              target=project/"tests/SplitRvq.test.wang";target.write_bytes(TEST.encode())
+              meta=acquire(PACKAGE_RECEIPT,2380,PACKAGE_RECEIPT_SHA,PACKAGE_RECEIPT_TERMINAL)
+              package=json.loads(meta.read_bytes())
+              need(package["version"]=="1.1.0" and package["cwang"]=="0" and package["target"]=="x86_64-unknown-linux-musl" and package["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and package["archive"]["bytes"]==ARCHIVE_BYTES and package["archive"]["sha256"]==ARCHIVE_SHA and package["payload"]["wang"]["bytes"]==BINARY_BYTES and package["payload"]["wang"]["sha256"]==BINARY_SHA,"official-release-receipt")
+              receipt["release"]={"source":package["source_commit"],"archive_sha256":ARCHIVE_SHA,"archive_bytes":ARCHIVE_BYTES,"receipt_sha256":PACKAGE_RECEIPT_SHA,"binary_sha256":BINARY_SHA,"binary_bytes":BINARY_BYTES}
+              archive=acquire(ARCHIVE,ARCHIVE_BYTES,ARCHIVE_SHA,ARCHIVE_TERMINAL)
+              wang=extract_wang(archive)
+              version,_=run("version",[wang,"--version"],15)
+              need(version==b"wang 1.1.0\n" and receipt["commands"][-1]["stderr_bytes"]==0,"stock-version")
+              receipt["synthetic"]={"original_inline_numeric_only":True,"real_weights":False,"files":0}
+              names={"QwenSixteenGroupSplitProjectionAndClamp","GenericSplitSeparateProjectionAndExactBudgets","InvalidExtentAndAtomicLateNumericRefusal"}
+              strict,_=run("strict",[wang,"check",target,"--ownership"],45)
+              need(receipt["commands"][-1]["stderr_bytes"]==0 and re.fullmatch(rb"ok: [0-9]+ module\(s\), [0-9]+ function\(s\), [0-9]+ struct\(s\)\nownership: ok \(single-owner model\)\n",strict) is not None,"strict-result")
+              for mode,flags in (("Source",["--result-json"]),("WBC",["--wbc","--wbc-timeout-ms","30000","--result-json"]),("Native",["--native","--native-timeout-ms","30000","-v"])):
+                  raw,status=run(mode,[wang,"test",target,"--strict","-j","1",*flags],90)
+                  need(status==0 and receipt["commands"][-1]["stderr_bytes"]==0,"selected-stdio")
+                  if mode=="Native":
+                      out=raw.decode("utf8")
+                      tests=[line for line in out.splitlines() if line.startswith("test ")]
+                      summaries=[line for line in out.splitlines() if line.startswith("native:")]
+                      need(sorted(tests)==sorted("test "+name+" ... ok" for name in names) and summaries==["native: "+str(len(names))+" passed, 0 failed, 0 unsupported, 1 file(s)"],"native-results")
+                      result={"passed":len(names),"failed":0,"unsupported":0,"files":1,"cases":sorted(names)}
+                  else:result=machine_result(raw,mode,names)
+                  receipt["modes"][mode]=result
+              need(set(receipt["modes"])=={"Source","WBC","Native"},"all-modes")
+              receipt["status"]="Passed";receipt["stage"]="complete"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["status"]="Failed";receipt["stage"]="cleanup"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Split RVQ stock witness",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Passed" and receipt["cleanup"] else 1)
+          WANG_SPLIT_RVQ_WORKER_2
+      - name: Verify exact worker and run scoped split RVQ reference fixtures
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-split-rvq-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          printf '%s  %s\n' 'ddc8cd96f16a248620f8e7442d704c35757bc48dba95536c8edf8c8580d838fc' "$owned/worker.py" | sha256sum -c -
+          python3.12 -I "$owned/worker.py"
+      - name: Retain only bounded redacted JSON evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-split-rvq-witness
+          path: ${{ runner.temp }}/wang-tts-split-rvq-witness.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retire only owned worker staging
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-split-rvq-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if test -d "$owned" && test ! -L "$owned"; then
+            rm -f -- "$owned/worker.py"
+            rmdir -- "$owned"
+          fi
