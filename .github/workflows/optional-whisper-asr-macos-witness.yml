@@ -1,0 +1,247 @@
+name: Optional developer macOS Whisper ASR witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-whisper-asr-witness
+  cancel-in-progress: false
+jobs:
+  mac-witness:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Stock file-only speech preflight then bounded external CPU ASR
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          set -eu
+          python3 -I - <<'PY'
+          import hashlib,io,json,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tempfile,time,urllib.parse,urllib.request,wave
+          REPO="neko233-com/wang-tts"
+          SOURCE="2eeeba56e9edd762b4b38467bab96c2517163158"
+          TREE="bf7b7a4e4069deee36b64787b76dc21750f3c898"
+          MANIFEST_SHA="073629276788101c7022fada06f5280462742bf3def0fdca323b621cb30ae94d"
+          MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.bin"
+          MODEL_BYTES=77691713
+          MODEL_SHA="be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
+          MODEL_SHA1="bd577a113a864445d4c299885e0cb97d4ba92b5f"
+          HOSTS={"huggingface.co","cas-bridge.xethub.hf.co","cdn-lfs.huggingface.co","cdn-lfs-us-1.huggingface.co"}
+          PHRASE="The blue lantern glows beside the river."
+          DISK_CAP=512*1024*1024
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def file_info(p,cap):
+              s=p.lstat();need(stat.S_ISREG(s.st_mode) and s.st_size<=cap,"file-extent")
+              h=hashlib.sha256();size=0
+              with p.open("rb") as f:
+                  while b:=f.read(65536):
+                      size+=len(b);need(size<=cap,"file-growth");h.update(b)
+              need(size==s.st_size,"file-size")
+              return {"bytes":size,"sha256":h.hexdigest()}
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]==REPO and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Darwin" and platform.machine()=="arm64" and os.environ["RUNNER_ARCH"]=="ARM64","native-mac-arm64")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-mac-whisper-receipt.json"
+          need(not report.exists(),"report-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-asr-mac-",dir=runner_temp))
+          receipt={"format":"wang-tts-developer-mac-whisper-asr-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"runner":"macos-15-arm64","prior_windows_run":53125518842,"source_acquired":False,"model_acquired":False,"independent_model_executed":False,"native_wang_inference":False,"semantic_emotion_claim":False,"commands":[],"cleanup":False,"disk_cap_bytes":DISK_CAP,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LANG":"C","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","GIT_LFS_SKIP_SMUDGE":"1","GIT_ALLOW_PROTOCOL":"https"}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      p=pathlib.Path(base)/name
+                      try:
+                          s=p.lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel)
+          signal.signal(signal.SIGINT,cancel)
+          def run(label,argv,cwd,seconds,cap=65536):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];done=False
+              row={"label":label,"timeout_seconds":seconds}
+              started=time.monotonic()
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while sel.get_map() or p.poll() is None:
+                      now=time.monotonic()
+                      need(now<deadline,"owned-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  row["exit"]=p.wait(timeout=2);done=True
+                  need(row["exit"]==0,"child-exit")
+                  disk()
+                  return bytes(buf[0])
+              finally:
+                  if p is not None:
+                      retirement_failure=None
+                      if not done:
+                          # Signal only while the exact owned leader is live;
+                          # never signal an already exited/zombie Darwin group.
+                          if p.poll() is None:
+                              try:os.killpg(p.pid,signal.SIGKILL)
+                              except ProcessLookupError:pass
+                              except PermissionError:retirement_failure="owned-signal-denied"
+                              except OSError:retirement_failure="owned-signal-failed"
+                              if retirement_failure is None:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:retirement_failure="child-retirement"
+                          else:
+                              row["retirement"]="leader-already-exited-no-signal"
+                          if retirement_failure is not None:row["retirement"]=retirement_failure
+                      for f in (p.stdout,p.stderr):
+                          if f is not None:f.close()
+                  else:
+                      retirement_failure=None
+                  sel.close()
+                  row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-started)*1000)})
+                  receipt["commands"].append(row)
+                  if retirement_failure is not None:raise Refusal(retirement_failure)
+          def validate_wav(p):
+              info=file_info(p,1048576)
+              with wave.open(str(p),"rb") as f:
+                  n=f.getnframes()
+                  need((f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getcomptype())==(1,2,16000,"NONE") and 0<n<=256000,"wav-geometry")
+                  data=f.readframes(n);need(len(data)==n*2 and not f.readframes(1) and any(data),"wav-pcm")
+              return {"wav":info,"pcm":{"bytes":len(data),"sha256":sha(data),"frames":n,"sample_rate":16000,"channels":1,"encoding":"pcm_s16le"}}
+          def verify_source(src):
+              g=["/usr/bin/git","-C",src,"-c","core.hooksPath=/dev/null"]
+              need(run("source-commit",g+["rev-parse","HEAD"],root,10).decode().strip()==SOURCE,"source-commit")
+              need(run("source-tree",g+["rev-parse","HEAD^{tree}"],root,10).decode().strip()==TREE,"source-tree")
+              raw=run("source-manifest",g+["ls-tree","-r","-z","-l","HEAD"],root,15,262144)
+              lines=[];seen=set();total=0
+              for entry in raw.split(b"\0"):
+                  if not entry:continue
+                  meta,path=entry.split(b"\t",1)
+                  mode,kind,oid,size=meta.split()
+                  path=path.decode("ascii");q=pathlib.PurePosixPath(path)
+                  need(not q.is_absolute() and all(c not in ("",".","..") for c in q.parts) and not any(c in path for c in "\t\r\n") and path.casefold() not in seen,"source-path")
+                  seen.add(path.casefold());need(kind==b"blob" and mode in (b"100644",b"100755") and re.fullmatch(rb"[0-9a-f]{40}",oid) and size.isdigit(),"source-record")
+                  k=int(size);total+=k;need(k<=4025780 and total<=30079227,"source-size")
+                  full=src.joinpath(*q.parts);st=full.lstat()
+                  need(stat.S_ISREG(st.st_mode) and st.st_size==k and bool(st.st_mode&0o111)==(mode==b"100755"),"source-mode")
+                  h=hashlib.sha1();h.update(b"blob "+size+b"\0")
+                  with full.open("rb") as f:
+                      while data:=f.read(65536):h.update(data)
+                  need(h.hexdigest().encode()==oid,"source-blob")
+                  lines.append((path,f"{path}\t{mode.decode()}\t{oid.decode()}\t{k}\n"))
+              manifest="".join(line for _,line in sorted(lines)).encode()
+              need(len(lines)==1423 and total==30079227 and len(manifest)==137388 and sha(manifest)==MANIFEST_SHA,"source-manifest")
+              need(run("source-clean",g+["status","--porcelain","--untracked-files=all"],root,10)==b"","source-clean")
+              return {"commit":SOURCE,"tree":TREE,"manifest_sha256":MANIFEST_SHA,"manifest_bytes":len(manifest),"files":len(lines),"source_bytes":total}
+          def url_ok(url):
+              p=urllib.parse.urlsplit(url)
+              need(p.scheme=="https" and p.hostname in HOSTS and p.port in (None,443) and p.username is None and p.password is None and not p.fragment,"model-redirect")
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              max_redirections=4
+              max_repeats=1
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  url_ok(newurl);return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def model_acquire(p):
+              url_ok(MODEL_URL);op=urllib.request.build_opener(urllib.request.ProxyHandler({}),Redirect())
+              deadline=time.monotonic()+90;h=hashlib.sha256();h1=hashlib.sha1();n=0
+              with op.open(urllib.request.Request(MODEL_URL,headers={"User-Agent":"WangTtsDeveloperWitness/1","Accept-Encoding":"identity"}),timeout=20) as r,p.open("xb") as f:
+                  url_ok(r.geturl());need(r.status==200 and r.headers.get("Content-Encoding","identity").lower()=="identity","model-response")
+                  while b:=r.read(65536):
+                      need(time.monotonic()<deadline,"model-deadline")
+                      n+=len(b);need(n<=MODEL_BYTES,"model-extent");f.write(b);h.update(b);h1.update(b)
+              need(n==MODEL_BYTES and h.hexdigest()==MODEL_SHA and h1.hexdigest()==MODEL_SHA1,"model-digest");disk()
+              return {"bytes":n,"sha256":MODEL_SHA,"sha1":MODEL_SHA1}
+          def tokens(s):return re.findall("[a-z0-9]+",s.lower(),flags=re.ASCII)
+          def comparison(output):
+              text=output.decode("utf-8",errors="strict").strip();need(0<len(text.encode())<=1024,"asr-text")
+              a,b=tokens(PHRASE),tokens(text);need(0<len(b)<=128,"asr-tokens")
+              row=list(range(len(b)+1))
+              for i,w in enumerate(a,1):
+                  nxt=[i]
+                  for j,v in enumerate(b,1):nxt.append(min(row[j]+1,nxt[j-1]+1,row[j-1]+(w!=v)))
+                  row=nxt
+              return {"stdout_bytes":len(output),"stdout_sha256":sha(output),"expected":PHRASE,"actual_text":text,"expected_words":len(a),"actual_words":len(b),"word_edit_distance":row[-1],"wer":row[-1]/len(a),"normalization":"ASCII lowercase alphanumeric words, punctuation omitted"}
+          try:
+              voices=run("stock-voice-list",["/usr/bin/say","-v","?"],root,10)
+              # Only fixed already-installed runner voice, no voice inventory in receipt.
+              need(any(re.match(rb"^Samantha\s+en_US\s+#",line) for line in voices.splitlines()),"stock-samantha-unavailable")
+              wav=root/"speech.wav"
+              run("stock-file-only-speech",["/usr/bin/say","-v","Samantha","-o",wav,"--file-format=WAVE","--data-format=LEI16@16000","--channels=1",PHRASE],root,25)
+              receipt["stage"]="validate-synthetic-wav"
+              receipt["audio"]=validate_wav(wav)
+              # Only after valid stock synthetic WAV may fixed official source be acquired.
+              receipt["stage"]="stock-build-tools"
+              cmake=shutil.which("cmake")
+              need(cmake is not None and pathlib.Path(cmake).is_absolute(),"stock-cmake")
+              run("stock-cmake-version",[cmake,"--version"],root,10)
+              run("stock-clang-version",["/usr/bin/clang","--version"],root,10)
+              src=root/"src";src.mkdir()
+              g=["/usr/bin/git","-C",src,"-c","core.hooksPath=/dev/null"]
+              run("source-init",g+["init","-q"],root,10)
+              run("source-fetch",g+["fetch","--depth=1","--no-tags","--no-recurse-submodules","https://github.com/ggml-org/whisper.cpp.git",SOURCE],root,90,262144)
+              run("source-checkout",g+["checkout","--detach",SOURCE],root,30,262144)
+              receipt["source"]=verify_source(src);receipt["source_acquired"]=True
+              build=root/"build"
+              run("cpu-configure",[cmake,"-S",src,"-B",build,"-G","Unix Makefiles","-DCMAKE_MAKE_PROGRAM=/usr/bin/make","-DCMAKE_C_COMPILER=/usr/bin/clang","-DCMAKE_CXX_COMPILER=/usr/bin/clang++","-DCMAKE_BUILD_TYPE=Release","-DCMAKE_OSX_ARCHITECTURES=arm64","-DBUILD_SHARED_LIBS=OFF","-DWHISPER_USE_SYSTEM_GGML=OFF","-DWHISPER_BUILD_TESTS=OFF","-DWHISPER_BUILD_EXAMPLES=ON","-DWHISPER_BUILD_SERVER=OFF","-DWHISPER_CURL=OFF","-DWHISPER_SDL2=OFF","-DWHISPER_COREML=OFF","-DWHISPER_OPENVINO=OFF","-DGGML_BACKEND_DL=OFF","-DGGML_METAL=OFF","-DGGML_ACCELERATE=OFF","-DGGML_OPENMP=OFF","-DGGML_BLAS=OFF","-DGGML_CCACHE=OFF","-DGGML_NATIVE=OFF","-DGGML_CPU_KLEIDIAI=OFF","-DGGML_VULKAN=OFF","-DGGML_CUDA=OFF","-DGGML_LLAMAFILE=OFF"],root,45,1048576)
+              run("cpu-cli-build",[cmake,"--build",build,"--target","whisper-cli","--parallel","1"],root,300,1048576)
+              exe=build/"bin"/"whisper-cli";receipt["stage"]="binary-identity"
+              receipt["binary"]=file_info(exe,64*1024*1024)
+              with exe.open("rb") as f:
+                  mh=f.read(32)
+              need(len(mh)==32 and struct.unpack_from("<I",mh,0)[0]==0xfeedfacf and struct.unpack_from("<I",mh,4)[0]==0x0100000c and struct.unpack_from("<I",mh,12)[0]==2 and bool(exe.stat().st_mode&0o111),"binary-arm64")
+              # Only after a real native CPU build may the exact model be acquired.
+              receipt["stage"]="model-acquire"
+              model=root/"tiny.bin";receipt["model"]=model_acquire(model);receipt["model_acquired"]=True
+              again=validate_wav(wav);need(again==receipt["audio"],"wav-recheck")
+              output=run("whisper-cpu-one-infer",[exe,"-t","1","-p","1","-ng","-l","en","-nf","-bo","1","-bs","1","-np","-nt","-m",model,"-f",wav],root,90)
+              receipt["stage"]="compare"
+              receipt["comparison"]=comparison(output)
+              receipt["original_pcm"]=receipt["audio"]["pcm"]
+              receipt["model_input_pcm"]=receipt["audio"]["pcm"]
+              receipt["preprocessing"]="Identity/PCM16LE/16000/mono; no resampling"
+              receipt["time_mapping"]="model frame n equals original frame n"
+              receipt["independent_model_executed"]=True
+              receipt["stage"]="complete";receipt["status"]="Measured"
+          except Refusal as e:
+              # Refusal only raised by fixed codes in this script, no paths/token URLs.
+              receipt["failure_code"]=str(e)
+          except Exception as e:
+              # Closed safe exception type, no arbitrary exception messages.
+              receipt["failure_type"]=type(e).__name__ if type(e).__name__ in {"OSError","FileNotFoundError","PermissionError","ValueError","UnicodeDecodeError","Error","TimeoutExpired","HTTPError","URLError","SSLError","BadZipFile","CancelledError"} else "Other"
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["stage"]="cleanup";receipt["status"]="Failed"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode()
+              need(len(encoded)<=32768,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Optional ASR witness",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Measured" and receipt["cleanup"] else 1)
+          
+          PY
+      - name: Retain only compact synthetic measurement
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-mac-whisper-asr-witness
+          path: ${{ runner.temp }}/wang-tts-mac-whisper-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
