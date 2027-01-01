@@ -1,0 +1,311 @@
+name: Optional Unicode18 canonical package entry stock witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-wang-tts-direct-witness
+  cancel-in-progress: false
+jobs:
+  local-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Admit exact public workflow and create owned script staging
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/wang-tts
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          python3.12 -I -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["id"]==1520327417 and r["private"] is False and r["default_branch"]=="main"'
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-ucd18-entry-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$owned"
+          test ! -L "$owned"
+      - name: Stage exact worker segment 1
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-ucd18-entry-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test ! -e "$owned/worker.py"
+          cat > "$owned/worker.py" <<'WANG_UCD18_ENTRY_WORKER_1'
+          import hashlib,io,json,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tarfile,tempfile,time,urllib.parse,urllib.request
+          TEST="import \"../src/Lib.wang\" as WangTts;\nimport FileSystem;\nimport Utf8;\nfn Cp(point: int32) -> string { return Utf8.encode(point).AsString(); }\n@Test\nfn Unicode18CanonicalPackageEntry() {\n    const input=FileSystem.read_byte_buf_limited(\"data/Unicode18Canonical.tsv\",65090);\n    Assert(input.ok);\n    const table=WangTts.LoadCanonicalCompactTable(input.data,\"4e06fa5909f3bfc4c7a9cd5b847780193fe2706bfa45cad66ff3b597eb5c7732\",65090);\n    Assert(table.Ok); AssertEq(1002,table.CombiningCount); AssertEq(2081,table.DecompositionCount); AssertEq(961,table.CompositionCount);\n    const valid=WangTts.NormalizeCanonicalWithTable(table.Table,\"Cafe\"+Cp(769)+Cp(4352)+Cp(4449)+Cp(4520),64,32,256);\n    Assert(valid.Ok); AssertEq(\"Caf\"+Cp(233)+Cp(44033),valid.Text);\n    const rejected=WangTts.NormalizeCanonicalWithTable(table.Table,\"AB\",64,1,256);\n    Assert(!rejected.Ok); AssertEq(\"ScalarBudget\",rejected.Code); AssertEq(\"\",rejected.Text);\n    const wrong=WangTts.LoadCanonicalCompactTable(input.data,\"0000000000000000000000000000000000000000000000000000000000000000\",65090);\n    Assert(!wrong.Ok); AssertEq(\"DigestMismatch\",wrong.Code);\n}\n"
+          RESOURCE_SHA="4e06fa5909f3bfc4c7a9cd5b847780193fe2706bfa45cad66ff3b597eb5c7732"
+          PACKAGE_BASE="ab529273ae5a311100c8c5ba7d66dfbff93a0ed6"
+          PACKAGE_TREE="d93471713d6a57f6192079bea4278e47ea684816"
+          PACKAGE_ROWS=[{"mode":"100644","path":"src/Activation.wang","sha":"2e1ddb8650cd1f80617eb856dceb47a604813f23","size":4507},{"mode":"100644","path":"src/Attention.wang","sha":"5a13027232fea952c1be7c6cf3ac54cda010cd6e","size":4676},{"mode":"100644","path":"src/AudioAnalysis.wang","sha":"973e56ab4c85363609c2e8d0ad9858d69ba444a9","size":7631},{"mode":"100644","path":"src/AudioFeatures.wang","sha":"53121c3cf215b7ce5a18351c8d71fc252299354f","size":9148},{"mode":"100644","path":"src/ByteBpe.wang","sha":"530f1bead9e6b6db61ec2334a4a5f97bf98377e4","size":13009},{"mode":"100644","path":"src/CanonicalCompactTable.wang","sha":"bb58b49e81108cad23e8b7d248468bba700425cd","size":6961},{"mode":"100644","path":"src/CanonicalNfc.wang","sha":"35795a2f6586d057607a9d746ef335291cf7b250","size":7851},{"mode":"100644","path":"src/CtcDecode.wang","sha":"a8a07a072fc808b469bbfc03344db8b61f64b713","size":6048},{"mode":"100644","path":"src/CtcText.wang","sha":"d34effcf12e29c8f5b2d36168bacaaf344c7043a","size":8366},{"mode":"100644","path":"src/DecoderReference.wang","sha":"761c165917147e0131e792eac7308fc018e09e4d","size":11025},{"mode":"100644","path":"src/DecoderStack.wang","sha":"2fd49d4c343540e1a7ce08719a1987ce94118409","size":4968},{"mode":"100644","path":"src/GroupedAttention.wang","sha":"4421f198d37cbda06e50a90ffabf2676c21a7df6","size":5838},{"mode":"100644","path":"src/GroupedTransformerBlock.wang","sha":"3a3791f8ef636afc9f87dafccd3e10b5edd113a3","size":10543},{"mode":"100644","path":"src/Lib.wang","sha":"d93f12f37ec0a274a58ec9b7c7a2740cd8bafc1f","size":24138},{"mode":"100644","path":"src/MultimodalRotaryPhase.wang","sha":"52bcc8721b4f9c1863da0ee337204a807dcd03a4","size":3393},{"mode":"100644","path":"src/ProjectionStream.wang","sha":"e9e5fb071b96df0be905a0e61718c63aad9de4e8","size":8564},{"mode":"100644","path":"src/QwenTtsWeightPlan.wang","sha":"bcc91ef2c9cf776778cabf04c84b0d9c1a406bbf","size":6973},{"mode":"100644","path":"src/Rotary.wang","sha":"5cb2d26fd69adabeb8f2e0dc1a4df443c92f83f4","size":3317},{"mode":"100644","path":"src/SafeTensor.wang","sha":"90632841de41483ebe54a4dc5db9f42bb066bedf","size":9464},{"mode":"100644","path":"src/Tensor.wang","sha":"9b49ea30f400b90dc6e1bdbdce832527be47a588","size":6320},{"mode":"100644","path":"src/TiledDense.wang","sha":"6daad4ecbcbd1f33ffbeec059fee2d3535eb8448","size":7030},{"mode":"100644","path":"src/TransformerBlock.wang","sha":"86064d91f1039d9fbb8f4b73087f333e50a0afca","size":6650},{"mode":"100644","path":"src/VerifiedGroupedLayer.wang","sha":"7e9dfb9a5ee50720710888ec6f251bda2435916e","size":18685},{"mode":"100644","path":"src/VerifiedGroupedStack.wang","sha":"4862d425dec8c5aa60affb045f2472f896dc8e52","size":13195},{"mode":"100644","path":"src/VerifiedProjectionFile.wang","sha":"253e596ab9e7d76ed4c2552072aa53c19d6280c1","size":7854},{"mode":"100644","path":"src/VerifiedQwenInput.wang","sha":"20323f5eb8b537db4a292bd8f4590ad13df0ba72","size":12465},{"mode":"100644","path":"src/VerifiedTensorFile.wang","sha":"e1a2fb31d576a44ce390d36725cf16e4b634001d","size":8583},{"mode":"100644","path":"src/WeightWindow.wang","sha":"e8c837d7c9c11941c93e8bc54f3dee95e4ab09dd","size":5260},{"path":"wang.toml","mode":"100644","sha":"4a56d88199a59386c158a386fd63dac7e4d522a6","size":157},{"path":"wang-toolchain.toml","mode":"100644","sha":"42e60fe1ff8f7412450c3cf25bab730120b02ed0","size":69},{"path":"data/Unicode18Canonical.tsv","mode":"100644","sha":"7d46437386ecc0431b183e616f057f7f6210e84b","size":65090}]
+          WANG_UCD18_ENTRY_WORKER_1
+      - name: Stage exact worker segment 2
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-ucd18-entry-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_UCD18_ENTRY_WORKER_2'
+          CANDIDATE_LIB="import Utf8;\nimport \"./SafeTensor.wang\" as SafeTensor;\nimport \"./AudioAnalysis.wang\" as AudioAnalysis;\nimport \"./Tensor.wang\" as Tensor;\nimport \"./AudioFeatures.wang\" as AudioFeatures;\nimport \"./WeightWindow.wang\" as WeightWindow;\nimport \"./Activation.wang\" as Activation;\nimport \"./CtcDecode.wang\" as CtcDecode;\nimport \"./Attention.wang\" as Attention;\nimport \"./Rotary.wang\" as Rotary;\nimport \"./CtcText.wang\" as CtcText;\nimport \"./TransformerBlock.wang\" as TransformerBlock;\nimport \"./GroupedAttention.wang\" as GroupedAttention;\nimport \"./DecoderStack.wang\" as DecoderStack;\nimport \"./DecoderReference.wang\" as DecoderReference;\nimport \"./GroupedTransformerBlock.wang\" as GroupedTransformerBlock;\nimport \"./MultimodalRotaryPhase.wang\" as MultimodalRotaryPhase;\nimport \"./QwenTtsWeightPlan.wang\" as QwenTtsWeightPlan;\nimport \"./TiledDense.wang\" as TiledDense;\nimport \"./ProjectionStream.wang\" as ProjectionStream;\nimport \"./VerifiedProjectionFile.wang\" as VerifiedProjectionFile;\nimport \"./VerifiedTensorFile.wang\" as VerifiedTensorFile;\nimport \"./VerifiedGroupedLayer.wang\" as VerifiedGroupedLayer;\nimport \"./VerifiedGroupedStack.wang\" as VerifiedGroupedStack;\nimport \"./VerifiedQwenInput.wang\" as VerifiedQwenInput;\nimport \"./ByteBpe.wang\" as ByteBpe;\nimport \"./CanonicalNfc.wang\" as CanonicalNfc;\nimport \"./CanonicalCompactTable.wang\" as CanonicalCompactTable;\n\npub class VoiceProfile {\n    Id: string;\n    Revision: string;\n    Provenance: string;\n    Locale: string;\n    Timbre: string;\n}\npub class SpeechJob {\n    Id: string;\n    VoiceId: string;\n    VoiceRevision: string;\n    Text: string;\n    Emotion: string;\n    RatePermille: int32;\n    PitchCents: int32;\n    Seed: int64;\n    SampleRate: int32;\n    Channels: int32;\n    MaxDurationMs: int32;\n}\npub class Admission {\n    Ok: bool;\n    Code: string;\n    MaxFrames: int64;\n    MaxPcmBytes: int64;\n}\nfn Reject(code: string) -> Admission {\n    return new Admission { Ok: false, Code: code, MaxFrames: 0, MaxPcmBytes: 0 };\n}\nfn ValidIdentifier(value: string) -> bool {\n    const data = value.AsBytes();\n    if (data.Len() < 1 || data.Len() > 96) { return false; }\n    var index: int32 = 0;\n    while (index < data.Len()) {\n        const c = data[index];\n        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46)) { return false; }\n        index += 1;\n    }\n    return true;\n}\nfn ValidText(value: string, maxBytes: int32) -> bool {\n    const data = value.AsBytes();\n    if (data.Len() < 1 || data.Len() > maxBytes || !Utf8.valid(data)) { return false; }\n    var index: int32 = 0;\n    var visible = false;\n    while (index < data.Len()) {\n        const c = data[index];\n        if ((c < 32 && c != 9 && c != 10 && c != 13) || c == 127) { return false; }\n        if (c > 32) { visible = true; }\n        index += 1;\n    }\n    return visible;\n}\nfn ValidEmotion(value: string) -> bool {\n    return value == \"Neutral\" || value == \"Happy\" || value == \"Sad\" || value == \"Angry\" || value == \"Fearful\" || value == \"Surprised\" || value == \"Calm\";\n}\n// Checks declared metadata; never establishes real-world consent or authorizes generation.\npub fn ValidateVoice(profile: VoiceProfile) -> string {\n    if (!ValidIdentifier(profile.Id) || !ValidIdentifier(profile.Revision)) { return \"InvalidVoiceIdentity\"; }\n    if (profile.Provenance != \"SyntheticDesign\" && profile.Provenance != \"LicensedConsented\") { return \"InvalidVoiceProvenance\"; }\n    if (profile.Locale != \"zh-CN\" && profile.Locale != \"en-US\" && profile.Locale != \"ja-JP\") { return \"UnsupportedLocale\"; }\n    if (!ValidText(profile.Timbre, 1024)) { return \"InvalidTimbre\"; }\n    return \"\";\n}\n// Only admission for a caller-authorized job, not inference, a file-system action or a consent check.\npub fn AdmitSpeech(profile: VoiceProfile, job: SpeechJob, maxPcmBytes: int64) -> Admission {\n    const voiceError = ValidateVoice(profile);\n    if (voiceError != \"\") { return Reject(voiceError); }\n    if (!ValidIdentifier(job.Id) || job.VoiceId != profile.Id || job.VoiceRevision != profile.Revision) { return Reject(\"VoiceMismatchOrJobIdentity\"); }\n    if (!ValidText(job.Text, 16384) || !ValidEmotion(job.Emotion)) { return Reject(\"InvalidTextOrEmotion\"); }\n    if (job.RatePermille < 500 || job.RatePermille > 2000 || job.PitchCents < -1200 || job.PitchCents > 1200 || job.Seed < 0) { return Reject(\"InvalidProsody\"); }\n    if (job.SampleRate < 8000 || job.SampleRate > 192000 || job.Channels < 1 || job.Channels > 2 || job.MaxDurationMs < 1 || job.MaxDurationMs > 120000) { return Reject(\"InvalidAudioGeometry\"); }\n    if (maxPcmBytes < 1 || maxPcmBytes > 67108864) { return Reject(\"InvalidPcmBudget\"); }\n    const frames = (job.SampleRate as int64 * job.MaxDurationMs as int64) / 1000;\n    const bytes = frames * job.Channels as int64 * 4;\n    if (frames < 1 || bytes > maxPcmBytes) { return Reject(\"PcmBudget\"); }\n    return new Admission { Ok: true, Code: \"\", MaxFrames: frames, MaxPcmBytes: bytes };\n}\n// Validates a provider's complete packed little-endian signed Q31 PCM extent;\n // does not certify audio fidelity, duration promises or speech identity.\npub fn ValidatePcm(profile: VoiceProfile, job: SpeechJob, pcm: bytes, maxPcmBytes: int64) -> string {\n    const admitted = AdmitSpeech(profile, job, maxPcmBytes);\n    if (!admitted.Ok) { return admitted.Code; }\n    const size = pcm.Len() as int64;\n    if (size == 0 || size > admitted.MaxPcmBytes || size % (job.Channels as int64 * 4) != 0) { return \"InvalidPcmExtent\"; }\n    return \"\";\n}\n\n// Independent SafeTensors prefix metadata check; no file, model or provider IO.\npub fn InspectModelHeader(prefix: bytes, logicalFileBytes: int64, maxHeaderBytes: int32, maxTensors: int32) -> SafeTensor.Layout {\n    return SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);\n}\n\n// Objective metrics on caller-provided PCM, not semantic inference.\npub fn AnalyzeQ31(pcm: bytes, sampleRate: int32, channels: int32, silenceAbsQ31: int64, maxPcmBytes: int64) -> AudioAnalysis.PcmAnalysis {\n    return AudioAnalysis.AnalyzeQ31(pcm, sampleRate, channels, silenceAbsQ31, maxPcmBytes);\n}\n\n// Caller-reported descriptor factory; does not validate or execute a model.\npub fn NewAudioModelResultManifest(task: string, modelId: string, modelRevision: string,\n    modelArtifactSha256: string, inputPcmSha256: string, comparisonPcmSha256: string,\n    outputArtifactSha256: string, frames: int64, sampleRate: int32, channels: int32) -> AudioAnalysis.AudioModelResultManifest {\n    return new AudioAnalysis.AudioModelResultManifest {\n        Format: \"WangAudioModelResult1\", Task: task, ModelId: modelId, ModelRevision: modelRevision,\n        ModelArtifactSha256: modelArtifactSha256, InputPcmSha256: inputPcmSha256,\n        ComparisonPcmSha256: comparisonPcmSha256, OutputArtifactSha256: outputArtifactSha256,\n        Frames: frames, SampleRate: sampleRate, Channels: channels\n    };\n}\n\npub fn ValidateAudioModelResultManifest(report: AudioAnalysis.AudioModelResultManifest,\n    expectedPcmSha256: string, expectedComparisonPcmSha256: string, expectedFrames: int64,\n    expectedSampleRate: int32, expectedChannels: int32) -> string {\n    return AudioAnalysis.ValidateAudioModelResultManifest(report, expectedPcmSha256, expectedComparisonPcmSha256,\n        expectedFrames, expectedSampleRate, expectedChannels);\n}\n\n// CPU reference tensor kernels. No model or provider execution.\npub fn GatherEmbeddings(table: List<float64>, tokenIds: List<int64>, vocabularySize: int32, features: int32, maxElements: int64) -> Tensor.TensorResult {\n    return Tensor.Gather(table,tokenIds,vocabularySize,features,maxElements);\n}\npub fn Dense(input: List<float64>, weights: List<float64>, bias: List<float64>, rows: int32, inputFeatures: int32, outputFeatures: int32, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {\n    return Tensor.Dense(input,weights,bias,rows,inputFeatures,outputFeatures,maxElements,maxMultiplyAdds);\n}\npub fn RmsNorm(input: List<float64>, scale: List<float64>, rows: int32, features: int32, epsilon: float64, maxElements: int64) -> Tensor.TensorResult {\n    return Tensor.RmsNorm(input,scale,rows,features,epsilon,maxElements);\n}\n\n// Bounded single-frame CPU FFT/log-Mel reference, not model inference.\npub fn ExtractLogMelFrame(pcm: bytes, sampleRate: int32, startFrame: int64,\n    windowFrames: int32, fftSize: int32, melBands: int32, lowHz: int32, highHz: int32,\n    energyFloor: float64, maxPcmBytes: int64, maxScratchElements: int32) -> AudioFeatures.LogMelFrame {\n    return AudioFeatures.ExtractLogMelFrame(pcm, sampleRate, startFrame, windowFrames, fftSize,\n        melBands, lowHz, highHz, energyFloor, maxPcmBytes, maxScratchElements);\n}\n\n// Bounded model weight window planning and decoding; no file access or inference.\npub fn PlanWeightWindow(prefix: bytes, logicalFileBytes: int64, tensorName: string, firstElement: int64, elementCount: int32, maxElements: int32, maxHeaderBytes: int32, maxTensors: int32) -> WeightWindow.WindowPlan {\n    return WeightWindow.Plan(prefix,logicalFileBytes,tensorName,firstElement,elementCount,maxElements,maxHeaderBytes,maxTensors);\n}\npub fn DecodeWeightWindow(prefix: bytes, logicalFileBytes: int64, tensorName: string, firstElement: int64, elementCount: int32, maxElements: int32, maxHeaderBytes: int32, maxTensors: int32, absoluteOffset: int64, data: bytes) -> WeightWindow.DecodedWindow {\n    return WeightWindow.Decode(prefix,logicalFileBytes,tensorName,firstElement,elementCount,maxElements,maxHeaderBytes,maxTensors,absoluteOffset,data);\n}\n\n// Bounded scalar activation reference; no complete model execution.\npub fn SoftmaxRows(input: List<float64>, rows: int32, columns: int32, maxElements: int64) -> Tensor.TensorResult {\n    return Activation.SoftmaxRows(input,rows,columns,maxElements);\n}\npub fn SwiGlu(gate: List<float64>, linear: List<float64>, rows: int32, columns: int32, maxElements: int64) -> Tensor.TensorResult {\n    return Activation.SwiGlu(gate,linear,rows,columns,maxElements);\n}\n\n// Greedy local CTC token paths; no actual ASR or model execution.\npub fn GreedyCtcRow(logits: List<float64>, vocabularySize: int32) -> CtcDecode.CtcRowResult {\n    return CtcDecode.GreedyCtcRow(logits, vocabularySize);\n}\n\npub fn CollapseCtcPath(path: List<int64>, vocabularySize: int32, blankId: int32,\n    originUs: int64, frameHopUs: int64, maxTokens: int32) -> CtcDecode.CtcDecodeResult {\n    return CtcDecode.CollapseCtcPath(path, vocabularySize, blankId, originUs, frameHopUs, maxTokens);\n}\n\npub fn DecodeCtcGreedy(logits: List<float64>, frames: int32, vocabularySize: int32, blankId: int32,\n    originUs: int64, frameHopUs: int64, maxLogitValues: int64, maxTokens: int32) -> CtcDecode.CtcDecodeResult {\n    return CtcDecode.DecodeCtcGreedy(logits, frames, vocabularySize, blankId, originUs, frameHopUs,\n        maxLogitValues, maxTokens);\n}\n\n// Bounded CPU single-head scaled-dot self-attention reference.\npub fn SelfAttention(query: List<float64>, key: List<float64>, value: List<float64>, rows: int32, keyFeatures: int32, valueFeatures: int32, causal: bool, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {\n    return Attention.SelfAttention(query,key,value,rows,keyFeatures,valueFeatures,causal,maxElements,maxMultiplyAdds);\n}\n\n// Explicit bounded rotary phase application; no model-specific phase generation.\npub fn ApplyRotary(input: List<float64>, cosine: List<float64>, sine: List<float64>, rows: int32, features: int32, rotaryFeatures: int32, layout: string, maxElements: int64) -> Tensor.TensorResult {\n    return Rotary.ApplyRotary(input,cosine,sine,rows,features,rotaryFeatures,layout,maxElements);\n}\n\n// Explicit caller token table rendering; no actual speech or model tokenizer.\npub fn DecodeCtcText(decoded: CtcDecode.CtcDecodeResult, pieces: List<string>, roles: List<string>,\n    mode: string, dropInitialMarker: bool, maxPieceBytes: int32,\n    maxSelectedPieceBytes: int64, maxTextBytes: int64) -> CtcText.CtcTextResult {\n    return CtcText.DecodeCtcText(decoded,pieces,roles,mode,dropInitialMarker,maxPieceBytes,\n        maxSelectedPieceBytes,maxTextBytes);\n}\n\n// Typed caller-supplied no-bias block weights; no automatic file or model IO.\npub fn RunTransformerBlock(input: List<float64>, weights: TransformerBlock.BlockWeights, cosine: List<float64>, sine: List<float64>, rows: int32, hidden: int32, keyFeatures: int32, valueFeatures: int32, feedForward: int32, rotaryFeatures: int32, rotaryLayout: string, causal: bool, epsilon: float64, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {\n    return TransformerBlock.RunBlock(input,weights,cosine,sine,rows,hidden,keyFeatures,valueFeatures,feedForward,rotaryFeatures,rotaryLayout,causal,epsilon,maxElements,maxMultiplyAdds);\n}\n\n// Grouped-query attention over explicit caller-owned cached K/V token rows.\npub fn AttendCachedGrouped(query: List<float64>, keyCache: List<float64>, valueCache: List<float64>, queryRows: int32, cacheRows: int32, pastRows: int32, queryHeads: int32, kvHeads: int32, keyFeatures: int32, valueFeatures: int32, causal: bool, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {\n    return GroupedAttention.AttendCache(query,keyCache,valueCache,queryRows,cacheRows,pastRows,queryHeads,kvHeads,keyFeatures,valueFeatures,causal,maxElements,maxMultiplyAdds);\n}\n\n// Bounded typed causal decoder stack: caller owns geometry and ordered layers.\npub fn RunDecoderStack(tokenIds: List<int64>, embedding: List<float64>, layers: List<TransformerBlock.BlockWeights>, finalScale: List<float64>, vocabularyWeights: List<float64>, cosine: List<float64>, sine: List<float64>, geometry: DecoderStack.DecoderGeometry, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {\n    return DecoderStack.RunDecoderStack(tokenIds,embedding,layers,finalScale,vocabularyWeights,cosine,sine,geometry,maxElements,maxMultiplyAdds);\n}\n\n// Closed small reference checkpoint profile; caller provides trusted byte identities.\npub fn RunReferenceCheckpoint(configBytes: bytes, checkpoint: bytes, expectedConfigIdentity: string, expectedCheckpointIdentity: string, tokenIds: List<int64>, cosine: List<float64>, sine: List<float64>, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {\n    return DecoderReference.RunReferenceCheckpoint(configBytes,checkpoint,expectedConfigIdentity,expectedCheckpointIdentity,tokenIds,cosine,sine,maxElements,maxMultiplyAdds);\n}\n\n// Caller-owned typed GQA layer with fresh combined K/V rows, no session cache manager.\npub fn RunGroupedTransformerBlock(input: List<float64>, weights: GroupedTransformerBlock.GroupedBlockWeights, priorKeys: List<float64>, priorValues: List<float64>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, geometry: GroupedTransformerBlock.GroupedBlockGeometry, maxElements: int64, maxMultiplyAdds: int64) -> GroupedTransformerBlock.GroupedBlockResult {\n    return GroupedTransformerBlock.RunGroupedBlock(input,weights,priorKeys,priorValues,pastRows,cosine,sine,rows,geometry,maxElements,maxMultiplyAdds);\n}\n\n// Default three-axis rotary phase table; vector layout always split-half.\npub fn BuildDefaultMultimodalPhases(positions: List<int64>, rows: int32, rotaryFeatures: int32, theta: float64, temporal: int32, height: int32, width: int32, channelInterleaved: bool, maxElements: int64) -> MultimodalRotaryPhase.MultimodalPhaseResult {\n    return MultimodalRotaryPhase.BuildDefaultMultimodalPhases(positions,rows,rotaryFeatures,theta,temporal,height,width,channelInterleaved,maxElements);\n}\n\n// Fixed source-derived Qwen3-TTS shape profile, header-only window planning.\npub fn PlanQwen3TtsWeights(prefix: bytes, logicalFileBytes: int64, role: string, index: int32, maxHeaderBytes: int32, maxTensors: int32, maxWindowBytes: int64) -> QwenTtsWeightPlan.QwenWeightPlan {\n    return QwenTtsWeightPlan.PlanQwen3TtsWeights(prefix,logicalFileBytes,role,index,maxHeaderBytes,maxTensors,maxWindowBytes);\n}\n\n// Bounded caller-delivered row tiles and optional complete ordered assembly.\npub fn DenseRowTile(input: List<float64>, weights: List<float64>, bias: List<float64>, rows: int32, inputFeatures: int32, totalOutput: int64, firstOutput: int64, tileRows: int32, maxElements: int64, maxMultiplyAdds: int64) -> TiledDense.DenseTileResult {\n    return TiledDense.DenseRowTile(input,weights,bias,rows,inputFeatures,totalOutput,firstOutput,tileRows,maxElements,maxMultiplyAdds);\n}\npub fn DenseFromSafeTensorWindow(prefix: bytes, logicalFileBytes: int64, tensorName: string, absoluteOffset: int64, weightBytes: bytes, input: List<float64>, biasTile: List<float64>, rows: int32, inputFeatures: int32, totalOutput: int64, firstOutput: int64, tileRows: int32, maxHeaderBytes: int32, maxTensors: int32, maxElements: int64, maxMultiplyAdds: int64) -> TiledDense.DenseTileResult {\n    return TiledDense.DenseFromSafeTensorWindow(prefix,logicalFileBytes,tensorName,absoluteOffset,weightBytes,input,biasTile,rows,inputFeatures,totalOutput,firstOutput,tileRows,maxHeaderBytes,maxTensors,maxElements,maxMultiplyAdds);\n}\npub fn AssembleDenseTiles(tiles: List<TiledDense.DenseTileResult>, rows: int32, totalOutput: int64, maxElements: int64) -> TiledDense.DenseTileResult {\n    return TiledDense.AssembleDenseTiles(tiles,rows,totalOutput,maxElements);\n}\n\n// Begin a caller-owned ordered projection stream over explicit raw windows.\npub fn BeginProjection(prefix: bytes, logicalFileBytes: int64, tensorName: string, input: List<float64>, rows: int32, inputFeatures: int32, totalColumns: int64, maxHeaderBytes: int32, maxTensors: int32, maxElements: int64, maxTotalWork: int64, maxTileWork: int64) -> ProjectionStream.ProjectionSession {\n    return ProjectionStream.BeginProjection(prefix,logicalFileBytes,tensorName,input,rows,inputFeatures,totalColumns,maxHeaderBytes,maxTensors,maxElements,maxTotalWork,maxTileWork);\n}\n\n// Read and verify exact bounded selected ranges from one explicit held local file.\npub fn ProjectVerifiedFile(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, input: List<float64>, rows: int32, inputFeatures: int32, totalColumns: int64, expectedWindowSha256: List<string>, maxHeaderBytes: int32, maxTensors: int32, maxWindowBytes: int64, maxElements: int64, maxTotalWork: int64, maxTileWork: int64) -> TiledDense.DenseTileResult {\n    return VerifiedProjectionFile.ProjectVerifiedFile(path,expectedFileBytes,expectedPrefixSha256,tensorName,input,rows,inputFeatures,totalColumns,expectedWindowSha256,maxHeaderBytes,maxTensors,maxWindowBytes,maxElements,maxTotalWork,maxTileWork);\n}\n\n// Verified explicit selected embedding rows and rank-one weight vectors.\npub fn GatherVerifiedRows(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, tableRows: int64, columns: int32, indices: List<int64>, expectedRangeSha256: List<string>, maxHeaderBytes: int32, maxTensors: int32, maxRangeBytes: int64, maxTotalRawBytes: int64, maxElements: int64) -> VerifiedTensorFile.VerifiedTensorValues {\n    return VerifiedTensorFile.GatherVerifiedRows(path,expectedFileBytes,expectedPrefixSha256,tensorName,tableRows,columns,indices,expectedRangeSha256,maxHeaderBytes,maxTensors,maxRangeBytes,maxTotalRawBytes,maxElements);\n}\npub fn ReadVerifiedVector(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, vectorElements: int32, expectedRangeSha256: string, maxHeaderBytes: int32, maxTensors: int32, maxRangeBytes: int64, maxTotalRawBytes: int64, maxElements: int64) -> VerifiedTensorFile.VerifiedTensorValues {\n    return VerifiedTensorFile.ReadVerifiedVector(path,expectedFileBytes,expectedPrefixSha256,tensorName,vectorElements,expectedRangeSha256,maxHeaderBytes,maxTensors,maxRangeBytes,maxTotalRawBytes,maxElements);\n}\n\n// Execute a checked grouped layer directly over verified selected on-disk weights.\npub fn RunVerifiedGroupedLayer(input: List<float64>, file: VerifiedGroupedLayer.VerifiedLayerFile, priorKeys: List<float64>, priorValues: List<float64>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, geometry: GroupedTransformerBlock.GroupedBlockGeometry, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedGroupedLayer.VerifiedLayerResult {\n    return VerifiedGroupedLayer.RunVerifiedGroupedLayer(input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,geometry,budget);\n}\npub fn RunQwen3TtsVerifiedLayer(role: string, index: int32, input: List<float64>, file: VerifiedGroupedLayer.VerifiedLayerFile, priorKeys: List<float64>, priorValues: List<float64>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedGroupedLayer.VerifiedLayerResult {\n    return VerifiedGroupedLayer.RunQwen3TtsVerifiedLayer(role,index,input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,budget);\n}\n\n// Execute an ordered verified on-disk grouped reference stack and logits.\npub fn RunVerifiedGroupedStack(input: List<float64>, file: VerifiedGroupedStack.VerifiedStackFile, prior: List<VerifiedGroupedStack.VerifiedStackCache>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, geometry: GroupedTransformerBlock.GroupedBlockGeometry, vocabulary: int32, budget: VerifiedGroupedStack.VerifiedStackBudget) -> VerifiedGroupedStack.VerifiedStackResult {\n    return VerifiedGroupedStack.RunVerifiedGroupedStack(input,file,prior,pastRows,cosine,sine,rows,geometry,vocabulary,budget);\n}\npub fn RunQwen3TtsVerifiedStack(role: string, headGroup: int32, input: List<float64>, file: VerifiedGroupedStack.VerifiedStackFile, prior: List<VerifiedGroupedStack.VerifiedStackCache>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, budget: VerifiedGroupedStack.VerifiedStackBudget) -> VerifiedGroupedStack.VerifiedStackResult {\n    return VerifiedGroupedStack.RunQwen3TtsVerifiedStack(role,headGroup,input,file,prior,pastRows,cosine,sine,rows,budget);\n}\n\n// Verified local input graph and fixed source-derived Qwen text/codec input mapping.\npub fn RunVerifiedTextInput(ids: List<int64>, tableRows: int64, features: int32, middle: int32, columns: int32, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {\n    return VerifiedQwenInput.RunVerifiedTextInput(ids,tableRows,features,middle,columns,file,budget);\n}\npub fn RunVerifiedBiasedInput(input: List<float64>, rows: int32, features: int32, columns: int32, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {\n    return VerifiedQwenInput.RunVerifiedBiasedInput(input,rows,features,columns,file,budget);\n}\npub fn RunQwen3TtsVerifiedTextInput(ids: List<int64>, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {\n    return VerifiedQwenInput.RunQwen3TtsVerifiedTextInput(ids,file,budget);\n}\npub fn RunQwen3TtsVerifiedPredictorInput(input: List<float64>, rows: int32, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {\n    return VerifiedQwenInput.RunQwen3TtsVerifiedPredictorInput(input,rows,file,budget);\n}\npub fn GatherQwen3TtsVerifiedCodecRows(role: string, group: int32, ids: List<int64>, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedTensorFile.VerifiedTensorValues {\n    return VerifiedQwenInput.GatherQwen3TtsVerifiedCodecRows(role,group,ids,file,budget);\n}\n\n// Bounded byte-BPE on explicit caller-NFC/pretokenized pieces.\npub fn ByteSymbol(value: int32) -> string { return ByteBpe.ByteSymbol(value); }\npub fn LoadByteBpe(vocab: bytes, merges: bytes, expectedVocabSha256: string, expectedMergesSha256: string, maxEntries: int32, maxMerges: int32, tokenIdExclusive: int64) -> ByteBpe.ByteBpeTable {\n    return ByteBpe.LoadByteBpe(vocab,merges,expectedVocabSha256,expectedMergesSha256,maxEntries,maxMerges,tokenIdExclusive);\n}\npub fn EncodeByteBpePieces(table: ByteBpe.ByteBpeTable, pieces: List<string>, maxPieceBytes: int32, maxTotalBytes: int32, maxTokens: int32, maxWork: int64) -> ByteBpe.ByteBpeResult {\n    return ByteBpe.EncodeByteBpePieces(table,pieces,maxPieceBytes,maxTotalBytes,maxTokens,maxWork);\n}\n\n// Explicit generic Unicode canonical data; not a vendor tokenizer.\npub fn LoadCanonicalCompactTable(data: bytes, expectedRawSha256: string, maxBytes: int32) -> CanonicalCompactTable.CanonicalTableLoadResult {\n    return CanonicalCompactTable.LoadCanonicalCompactTable(data,expectedRawSha256,maxBytes);\n}\npub fn NormalizeCanonicalWithTable(table: CanonicalNfc.CanonicalNfcTable, input: string, maxInputBytes: int32, maxScalars: int32, maxWork: int64) -> CanonicalNfc.CanonicalNfcResult {\n    return CanonicalNfc.NormalizeCanonicalWithTable(table,input,maxInputBytes,maxScalars,maxWork);\n}\n"
+          WANG_UCD18_ENTRY_WORKER_2
+      - name: Stage exact worker segment 3
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-ucd18-entry-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_UCD18_ENTRY_WORKER_3'
+          CANDIDATE_LIB_SHA="bc3d21e0921f862de69e8b70960dfba1a58fa83ca84048c61f49245ccc668611"
+          TEST_SHA="4795e3e42e61910b94ac1132a2afca5bd3d7f285ad8294e9de73c2133c537e71"
+          # Frozen official release metadata and exact public HEAD redirect identities.
+          RELEASE="https://github.com/neko233-com/wang-lang/releases/download/v1.1.0/"
+          ARCHIVE="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          ARCHIVE_BYTES=38791382
+          ARCHIVE_SHA="9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"
+          ARCHIVE_TERMINAL="/github-production-release-asset/1485867597/ca795d37-1043-40b7-9e35-e00923f9d99c"
+          PACKAGE_RECEIPT="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          PACKAGE_RECEIPT_SHA="5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b"
+          PACKAGE_RECEIPT_TERMINAL="/github-production-release-asset/1485867597/ecf4b26d-ae16-453c-ac6b-eaad1aa48b28"
+          BINARY_SHA="63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"
+          BINARY_BYTES=110468080
+          NAMES={"Unicode18CanonicalPackageEntry"}
+          GIB=1024**3
+          DISK_CAP=512*1024**2
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/wang-tts" and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-ucd18-package-entry.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-nfc-stock-",dir=runner_temp))
+          project=root/"project";project.mkdir()
+          receipt={"format":"wang-tts-ucd18-package-entry-stock-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"source_commit":PACKAGE_BASE,"source_tree":PACKAGE_TREE,"candidate_lib_sha256":CANDIDATE_LIB_SHA,"test_sha256":TEST_SHA,"resource_sha256":RESOURCE_SHA,"toolchain":"official Wang 1.1.0 stock CWANG=0 Linux x64","scope":"One separate package facade fixture, exact shipped resource and NFC/refusal, no prior direct repeats or vendor tokenizer parity","commands":[],"modes":{},"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","CWANG":"0","GIT_TERMINAL_PROMPT":"0","XDG_CACHE_HOME":str(root/"cache"),"XDG_CONFIG_HOME":str(root/"config")}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000),"stdout_excerpt":bytes(buf[0][:4096]).decode("utf-8","replace").replace(str(root),"<owned>"),"stderr_excerpt":bytes(buf[1][:4096]).decode("utf-8","replace").replace(str(root),"<owned>")})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,path):self.path=path;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1;u=urllib.parse.urlsplit(newurl)
+                  need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="github.com" and u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.path==self.path and not u.username and not u.password and u.port in (None,443),"release-redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(name,n,digest,terminal):
+              receipt["stage"]="acquire-"+name
+              redirect=Redirect(terminal);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              dest=root/name;h=hashlib.sha256();total=0;deadline=time.monotonic()+90
+              with opener.open(urllib.request.Request(RELEASE+name,headers={"User-Agent":"wang-tts-stock-nfc-witness/1","Accept-Encoding":"identity"}),timeout=20) as r,dest.open("xb") as f:
+                  u=urllib.parse.urlsplit(r.url);need(r.status==200 and redirect.count==1 and u.hostname=="release-assets.githubusercontent.com" and u.path==terminal and r.headers.get("Content-Length")==str(n),"release-terminal")
+                  while True:
+                      need(time.monotonic()<deadline,"release-deadline")
+                      data=r.read(min(1024*1024,n-total+1))
+                      if not data:break
+                      total+=len(data);need(total<=n,"release-extent");h.update(data);f.write(data)
+              need(total==n and h.hexdigest()==digest,"release-integrity");disk()
+              return dest
+          def extract_wang(archive):
+              dest=root/"wang";selected=0;expanded=0
+              with tarfile.open(archive,"r:gz") as tar:
+                  for entry in tar:
+                      p=pathlib.PurePosixPath(entry.name)
+                      need(not p.is_absolute() and ".." not in p.parts and (entry.isfile() or entry.isdir()),"archive-member")
+                      if entry.isfile():expanded+=entry.size;need(expanded<=256*1024**2,"archive-expanded-cap")
+                      if p.name=="wang" and entry.isfile():
+                          selected+=1;need(selected==1 and entry.size==BINARY_BYTES,"binary-extent")
+                          h=hashlib.sha256();total=0
+                          with tar.extractfile(entry) as stream,dest.open("xb") as out:
+                              while True:
+                                  data=stream.read(1024*1024)
+                                  if not data:break
+                                  total+=len(data);need(total<=BINARY_BYTES,"binary-extent");h.update(data);out.write(data)
+                          need(total==BINARY_BYTES and h.hexdigest()==BINARY_SHA,"binary-integrity")
+              need(selected==1,"binary-identity")
+              with dest.open("rb") as f:header=f.read(20)
+              need(header[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",header,18)[0]==62,"binary-architecture")
+              dest.chmod(0o700);disk();return dest
+          def machine_result(raw,mode):
+              d=json.loads(raw)
+              need(d["format"]=="wang-tests-result/1" and d["ok"] is True and d["scope"]==("executed-vm-tests" if mode=="Source" else "executed-wbc-tests"),"machine-mode")
+              counts=d["counts"]
+              need(counts=={"files":1,"passed":1,"failed":0,"skipped":0,"unsupported":0,"total":1} and len(d["files"])==1,"machine-counts")
+              rows=d["files"][0]["cases"]
+              need(len(rows)==1 and {r["name"] for r in rows}==NAMES and all(r["status"]=="pass" for r in rows),"machine-cases")
+              return {"scope":d["scope"],"counts":counts,"cases":sorted(r["name"] for r in rows)}
+          try:
+              need(shutil.disk_usage(root).free>=GIB,"host-disk-capacity")
+              need(sha(CANDIDATE_LIB.encode())==CANDIDATE_LIB_SHA and sha(TEST.encode())==TEST_SHA,"candidate-identity")
+              source=root/"source"
+              run("source-init",["/usr/bin/git","init",source],10)
+              run("source-fetch",["/usr/bin/git","-C",source,"-c","core.hooksPath=/dev/null","fetch","--depth=1","https://github.com/neko233-com/wang-tts.git",PACKAGE_BASE],75)
+              oid,_=run("source-tree",["/usr/bin/git","-C",source,"rev-parse",PACKAGE_BASE+"^{tree}"],10)
+              need(oid.decode().strip()==PACKAGE_TREE,"frozen-tree")
+              expected={r["path"]:r for r in PACKAGE_ROWS}
+              need(len(expected)==31 and sum(r["size"] for r in PACKAGE_ROWS)==307778,"source-extent")
+              archive_raw,_=run("source-archive",["/usr/bin/git","-C",source,"archive","--format=tar",PACKAGE_BASE,*sorted(expected)],15,1048576)
+              seen=set()
+              with tarfile.open(fileobj=io.BytesIO(archive_raw),mode="r:") as archive:
+                  for member in archive:
+                      path=pathlib.PurePosixPath(member.name)
+                      need(not path.is_absolute() and ".." not in path.parts,"source-path")
+                      if member.isdir():
+                          need(str(path) in ("src","data"),"source-directory")
+                          continue
+                      name=str(path);need(name in expected and name not in seen and member.isfile(),"source-leaf")
+                      row=expected[name];need(member.size==row["size"] and row["mode"]=="100644","source-size")
+                      with archive.extractfile(member) as stream:raw=stream.read(row["size"]+1)
+                      need(len(raw)==row["size"] and hashlib.sha1(("blob "+str(len(raw))+"\0").encode()+raw).hexdigest()==row["sha"],"source-git-blob")
+                      dest=project/name;dest.parent.mkdir(parents=True,exist_ok=True)
+                      with dest.open("xb") as out:out.write(raw)
+                      seen.add(name)
+              need(seen==set(expected),"source-closure")
+              need(sha((project/"data/Unicode18Canonical.tsv").read_bytes())==RESOURCE_SHA,"resource-identity")
+              (project/"src/Lib.wang").write_bytes(CANDIDATE_LIB.encode())
+              (project/"tests").mkdir()
+              testfile=project/"tests/CanonicalNfcEntry.test.wang";testfile.write_bytes(TEST.encode())
+              receipt["source_closure"]={"files":len(seen),"bytes":sum(r["size"] for r in PACKAGE_ROWS),"exact_git_blob_checks":True}
+              meta=acquire(PACKAGE_RECEIPT,2380,PACKAGE_RECEIPT_SHA,PACKAGE_RECEIPT_TERMINAL)
+              package=json.loads(meta.read_bytes())
+              need(package["version"]=="1.1.0" and package["cwang"]=="0" and package["target"]=="x86_64-unknown-linux-musl" and package["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and package["archive"]["bytes"]==ARCHIVE_BYTES and package["archive"]["sha256"]==ARCHIVE_SHA and package["payload"]["wang"]["bytes"]==BINARY_BYTES and package["payload"]["wang"]["sha256"]==BINARY_SHA,"official-release-receipt")
+              receipt["release"]={"source":package["source_commit"],"archive_sha256":ARCHIVE_SHA,"archive_bytes":ARCHIVE_BYTES,"receipt_sha256":PACKAGE_RECEIPT_SHA,"binary_sha256":BINARY_SHA,"binary_bytes":BINARY_BYTES}
+              archive=acquire(ARCHIVE,ARCHIVE_BYTES,ARCHIVE_SHA,ARCHIVE_TERMINAL)
+              wang=extract_wang(archive)
+              version,_=run("version",[wang,"--version"],15)
+              need(re.search(r"\b1\.1\.0\b",version.decode("utf8")) is not None,"stock-version")
+              run("strict-package",[wang,"check",project/"src/Lib.wang","--ownership"],45)
+              run("strict-entry",[wang,"check",testfile,"--ownership"],45)
+              for mode,flags in (("Source",[]),("WBC",["--wbc","--wbc-timeout-ms","60000"])):
+                  raw,_=run(mode,[wang,"test",testfile,"--strict","-j","1","--result-json",*flags],120)
+                  receipt["modes"][mode]=machine_result(raw,mode)
+              raw,_=run("Native",[wang,"test",testfile,"--strict","-v","-j","1","--native","--native-timeout-ms","60000"],120)
+              out=raw.decode("utf8")
+              matches=re.findall(r"^test ([A-Za-z0-9_]+) \.\.\. ok\r?$",out,re.M)
+              need(len(matches)==1 and set(matches)==NAMES and re.search(r"^native: 1 passed, 0 failed, 0 unsupported, 1 file\(s\)\r?$",out,re.M),"native-results")
+              receipt["modes"]["Native"]={"passed":1,"failed":0,"unsupported":0,"files":1,"cases":sorted(matches)}
+              receipt["status"]="Passed";receipt["stage"]="complete"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["status"]="Failed";receipt["stage"]="cleanup"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Unicode18 canonical package entry stock",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Passed" and receipt["cleanup"] else 1)
+          WANG_UCD18_ENTRY_WORKER_3
+      - name: Verify exact worker and run selected stock tests
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-ucd18-entry-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          printf '%s  %s\n' '3fbacd404e79221e9560211dbbdcf93cccb6508fb97e57d566dc6fde4fcfe1ed' "$owned/worker.py" | sha256sum -c -
+          python3.12 -I "$owned/worker.py"
+      - name: Retain only bounded redacted JSON evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-ucd18-package-entry
+          path: ${{ runner.temp }}/wang-tts-ucd18-package-entry.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retire only owned worker staging
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-ucd18-entry-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if test -d "$owned" && test ! -L "$owned"; then
+            rm -f -- "$owned/worker.py"
+            rmdir -- "$owned"
+          fi
