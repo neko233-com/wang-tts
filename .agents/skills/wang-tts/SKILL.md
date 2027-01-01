@@ -46,3 +46,7 @@ Use `GreedyCtcRow`, `CollapseCtcPath`, `DecodeCtcGreedy` with caller-owned numer
 ## Attention and rotary phases
 
 Public `SelfAttention`: checked single-head square Q/K/V, explicit causal key range, stable row softmax and one reused score row, exact aggregate logical/work limits and finite/refusal semantics. No full model, arbitrary mask, GQA/KV cache/cross-attention or GPU claim. `ApplyRotary`: explicit caller unit-phase cosine/sine rows, Interleaved/SplitHalf partial prefix and preserved tail; no implicit model frequencies or long-context scaling. Use docs/Attention.md and docs/Rotary.md. Tiny direct and entry tests each on stock0 Source/WBC/native; do not run old/full suites unnecessarily or download model checkpoints.
+
+## Explicit CTC token-table text
+
+Use `DecodeCtcText` with a canonical CTC receipt and caller-owned parallel vocabulary/role tables. Selected text is valid bounded UTF-8; literal or explicit U+2581 metaspace only. Tags are opaque caller-reported metadata, never inferred or inserted into text. Do not claim tokenizer or model compliance, confidence, alignment or semantic inference. Read docs/CtcText.md. Run only affected tiny direct/entry cases under stock0 Source/WBC/native, no real voices or model weights.

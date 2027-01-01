@@ -1,0 +1,114 @@
+import "../src/CtcDecode.wang" as Ctc;
+import "../src/CtcText.wang" as Text;
+
+fn LiteralPath() -> List<int64> {
+    const path: List<int64> = List.New();
+    path.Push(0); path.Push(1); path.Push(1); path.Push(2); path.Push(3); path.Push(4); path.Push(0);
+    return path;
+}
+fn LiteralPieces() -> List<string> {
+    const pieces: List<string> = List.New();
+    pieces.Push(""); pieces.Push("勇敢"); pieces.Push("zh-CN"); pieces.Push("前进！"); pieces.Push("Happy");
+    return pieces;
+}
+fn LiteralRoles() -> List<string> {
+    const roles: List<string> = List.New();
+    roles.Push("Blank"); roles.Push("Text"); roles.Push("LanguageTag"); roles.Push("Text"); roles.Push("EmotionTag");
+    return roles;
+}
+
+@Test
+fn LiteralMultilingualTextAndReportedTags() {
+    const path = LiteralPath();
+    const pieces = LiteralPieces();
+    const roles = LiteralRoles();
+    const decoded = Ctc.CollapseCtcPath(path, 5, 0, 1000, 10000, 4);
+    const result = Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,15);
+    Assert(result.Ok);
+    AssertEq(result.Format,"WangCtcText1");
+    AssertEq(result.Text,"勇敢前进！");
+    AssertEq(result.TextBytes,15);
+    AssertEq(result.SelectedPieceBytes,25);
+    AssertEq(result.Spans.Len(),4);
+    const first = result.Spans.Get(0);
+    AssertEq(first.TextByteStart,0); AssertEq(first.TextByteEndExclusive,6);
+    AssertEq(first.StartUs,11000); AssertEq(first.EndUsExclusive,31000);
+    const lang = result.Spans.Get(1);
+    AssertEq(lang.Role,"LanguageTag"); AssertEq(lang.Piece,"zh-CN");
+    AssertEq(lang.TextByteStart,6); AssertEq(lang.TextByteEndExclusive,6);
+    const third = result.Spans.Get(2);
+    AssertEq(third.TextByteStart,6); AssertEq(third.TextByteEndExclusive,15);
+    const emotion = result.Spans.Get(3);
+    AssertEq(emotion.Role,"EmotionTag"); AssertEq(emotion.Piece,"Happy");
+    AssertEq(emotion.TextByteStart,15); AssertEq(emotion.TextByteEndExclusive,15);
+    AssertEq(pieces.Get(1),"勇敢"); AssertEq(decoded.Tokens.Get(0).StartFrame,1);
+}
+
+@Test
+fn ExplicitMetaspaceSingleInitialMarkerAndRawCrLf() {
+    const pieces: List<string> = List.New();
+    pieces.Push(""); pieces.Push("Laughter"); pieces.Push("▁"); pieces.Push("▁Hello");
+    pieces.Push("▁猫"); pieces.Push("\r\n!");
+    const roles: List<string> = List.New();
+    roles.Push("Blank"); roles.Push("AudioEventTag"); roles.Push("Text"); roles.Push("Text"); roles.Push("Text"); roles.Push("Text");
+    const path: List<int64> = List.New();
+    path.Push(1); path.Push(2); path.Push(3); path.Push(4); path.Push(5);
+    const decoded = Ctc.CollapseCtcPath(path,6,0,0,20000,5);
+    const mapped = Text.DecodeCtcText(decoded,pieces,roles,"Metaspace",true,32,64,32);
+    Assert(mapped.Ok);
+    AssertEq(mapped.Text," Hello 猫\r\n!");
+    AssertEq(mapped.TextBytes,13);
+    AssertEq(mapped.Spans.Get(0).Role,"AudioEventTag");
+    AssertEq(mapped.Spans.Get(1).TextByteStart,0);
+    AssertEq(mapped.Spans.Get(1).TextByteEndExclusive,0);
+    const noDrop = Text.DecodeCtcText(decoded,pieces,roles,"Metaspace",false,32,64,32);
+    AssertEq(noDrop.Text,"  Hello 猫\r\n!");
+    AssertEq(noDrop.TextBytes,14);
+    const literal = Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,32,64,32);
+    AssertEq(literal.Text,"▁▁Hello▁猫\r\n!");
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",true,32,64,32).Code,"InvalidTextPolicyOrBudget");
+}
+
+@Test
+fn InvalidTablesPiecesAndBudgetsReturnNoTextOrSpans() {
+    const decoded = Ctc.CollapseCtcPath(LiteralPath(),5,0,1000,10000,4);
+    const pieces = LiteralPieces();
+    const roles = LiteralRoles();
+    const late = Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,24,15);
+    AssertEq(late.Code,"SelectedPieceBudget"); AssertEq(late.Text,""); AssertEq(late.Spans.Len(),0);
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,14).Code,"TextBudget");
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,5,25,15).Code,"PieceBudget");
+    pieces.Set(2,"../zh");
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,15).Code,"InvalidTokenPiece");
+    pieces.Set(2,"zh-CN");
+    roles.Set(4,"Unknown");
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,15).Code,"InvalidTokenRole");
+    roles.Set(4,"EmotionTag"); pieces.Set(4,"..");
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,15).Code,"InvalidTokenPiece");
+    pieces.Set(4,"Happy"); pieces.Set(0,"x");
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,15).Code,"InvalidTokenTable");
+    pieces.Set(0,""); pieces.Set(1,Bytes.New(1).AsString());
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,15).Code,"InvalidTokenPiece");
+}
+
+@Test
+fn TamperedReceiptAndNoncanonicalRunRefusal() {
+    const pieces = LiteralPieces();
+    const roles = LiteralRoles();
+    const decoded = Ctc.CollapseCtcPath(LiteralPath(),5,0,1000,10000,4);
+    decoded.EndUsExclusive = 70000;
+    AssertEq(Text.DecodeCtcText(decoded,pieces,roles,"LiteralUtf8",false,16,25,15).Code,"InvalidCtcReceipt");
+
+    const spans: List<Ctc.CtcTokenSpan> = List.New();
+    spans.Push(new Ctc.CtcTokenSpan { TokenId:1,StartFrame:0,EndFrameExclusive:1,StartUs:0,EndUsExclusive:10000 });
+    spans.Push(new Ctc.CtcTokenSpan { TokenId:1,StartFrame:1,EndFrameExclusive:2,StartUs:10000,EndUsExclusive:20000 });
+    const invalid = new Ctc.CtcDecodeResult {
+        Ok:true,Code:"",Format:"WangCtcGreedy1",FrameCount:2,VocabularySize:5,BlankId:0,
+        OriginUs:0,FrameHopUs:10000,EndUsExclusive:20000,Tokens:spans
+    };
+    const refusal = Text.DecodeCtcText(invalid,pieces,roles,"LiteralUtf8",false,16,25,15);
+    AssertEq(refusal.Code,"InvalidTokenSpan"); AssertEq(refusal.Spans.Len(),0);
+    const allBlank: List<int64> = List.New(); allBlank.Push(0);
+    const empty = Text.DecodeCtcText(Ctc.CollapseCtcPath(allBlank,5,0,0,10000,1),pieces,roles,"LiteralUtf8",false,16,0,0);
+    Assert(empty.Ok); AssertEq(empty.Text,""); AssertEq(empty.Spans.Len(),0);
+}

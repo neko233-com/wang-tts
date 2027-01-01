@@ -40,3 +40,9 @@
 `SelfAttention` 是有界单头方阵 Q/K/V 缩放点积参考算子，支持因果键范围和稳定逐行 Softmax，复用单行 score 缓冲；严格限制逻辑元素预算、乘加工作量、形状及有界有限数值，拒绝无部分输出。不代表完整多头/GQA、KV 缓存、任意掩码、交叉注意力、GPU 或模型兼容。详见 [注意力契约](docs/Attention.md)。`ApplyRotary` 使用调用方给定的近单位余弦/正弦相位，支持 Interleaved 和 SplitHalf 配对及偶数前缀旋转，保留尾部；不自动创建模型相关位置索引、频率或长上下文缩放策略。详见 [RoPE 契约](docs/Rotary.md)。
 
 官方 Wang1.1.0 macOS ARM64 CWANG=0 两个直接模块严格检查通过，各有4个合成用例分别通过 VM/WBC/Native；另有两个本地公共入口样例分别 VM/WBC/Native 各1/1，包入口和样例严格所有权检查通过。未重复直接测试，未下载模型权重，未验证真实语音推理、远程安装或其他平台。
+
+## 显式 CTC token 表文本渲染
+
+包入口 `DecodeCtcText` 校验 CTC 结果的结构，使用调用方明确提供的词表及角色表，保留字面 UTF-8 或选择显式 U+2581 metaspace，严格限制选中词片及输出字节预算，记录精确文本字节范围和帧网格时间。语言、情绪、音频事件和控制标签仅保留为调用方报告的独立元数据，不插入文本；保留原始 CRLF/LF，不代表实际 ASR、tokenizer、SentencePiece 兼容、置信度或语义识别。详见 [CTC 文本契约](docs/CtcText.md)。
+
+实际官方 Wang 1.1.0 macOS ARM64 CWANG=0：严格所有权检查 58 函数、4 模块、零诊断；4 个新增直接合成用例分别通过 Source VM/WBC/Native 各 4/4。另一个本地公共入口样例分别通过 Source VM/WBC/Native 各 1/1；包入口严格检查 214 函数、14 模块和样例 215 函数、15 模块，零诊断。未重复直接测试，未验证远程安装、真实模型或其他平台。

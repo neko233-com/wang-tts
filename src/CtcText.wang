@@ -1,0 +1,192 @@
+// Explicit caller-provided CTC token table rendering. No model tokenizer,
+// automatic tag inference, byte-fallback decoding or Unicode normalization.
+import Utf8;
+import "./CtcDecode.wang" as CtcDecode;
+
+pub class CtcMappedSpan {
+    TokenId: int32;
+    Role: string;
+    Piece: string;
+    StartFrame: int32;
+    EndFrameExclusive: int32;
+    StartUs: int64;
+    EndUsExclusive: int64;
+    TextByteStart: int32;
+    TextByteEndExclusive: int32;
+}
+
+pub class CtcTextResult {
+    Ok: bool;
+    Code: string;
+    Format: string;
+    Text: string;
+    TextBytes: int32;
+    SelectedPieceBytes: int64;
+    Spans: List<CtcMappedSpan>;
+}
+
+fn RefuseText(code: string) -> CtcTextResult {
+    return new CtcTextResult {
+        Ok: false, Code: code, Format: "", Text: "", TextBytes: 0,
+        SelectedPieceBytes: 0, Spans: List.New()
+    };
+}
+
+fn ValidTextReceipt(decoded: CtcDecode.CtcDecodeResult) -> bool {
+    if (!decoded.Ok || decoded.Code != "" || decoded.Format != "WangCtcGreedy1" ||
+        decoded.FrameCount < 1 || decoded.FrameCount > 1000000 ||
+        decoded.VocabularySize < 1 || decoded.VocabularySize > 65536 ||
+        decoded.BlankId < 0 || decoded.BlankId >= decoded.VocabularySize ||
+        decoded.OriginUs < 0 || decoded.OriginUs > 9000000000000000 ||
+        decoded.FrameHopUs < 1 || decoded.FrameHopUs > 1000000 ||
+        decoded.Tokens.Len() > 65536 || decoded.Tokens.Len() > decoded.FrameCount) { return false; }
+    return decoded.EndUsExclusive == decoded.OriginUs + decoded.FrameCount as int64 * decoded.FrameHopUs;
+}
+
+fn ValidPieceRole(role: string) -> bool {
+    return role == "Text" || role == "LanguageTag" || role == "EmotionTag" ||
+        role == "AudioEventTag" || role == "ControlTag";
+}
+
+fn ValidPieceBytes(data: bytes, role: string) -> bool {
+    if (data.Len() < 1 || !Utf8.valid(data)) { return false; }
+    if (role == "Text") {
+        for i in 0..data.Len() {
+            const c = data[i];
+            if ((c < 32 && c != 9 && c != 10 && c != 13) || c == 127) { return false; }
+        }
+        return true;
+    }
+    // Tag values are opaque caller labels, not paths or instructions.
+    if (data.Len() > 96 || data.AsString() == "." || data.AsString() == "..") { return false; }
+    for i in 0..data.Len() {
+        const c = data[i];
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46)) { return false; }
+    }
+    return true;
+}
+
+fn IsMetaspaceAt(data: bytes, offset: int32) -> bool {
+    // U+2581 in UTF-8; exact match only, not a general whitespace rule.
+    return offset <= data.Len() - 3 &&
+        data[offset] == 226 && data[offset + 1] == 150 && data[offset + 2] == 129;
+}
+
+fn RenderedLength(data: bytes, metaspace: bool, dropFirst: bool) -> int32 {
+    if (!metaspace) { return data.Len(); }
+    var count: int32 = 0;
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        if (IsMetaspaceAt(data, i)) {
+            if (!(dropFirst && i == 0)) { count += 1; }
+            i += 3;
+        } else {
+            count += 1;
+            i += 1;
+        }
+    }
+    return count;
+}
+
+// Table rows indexed by numeric vocabulary ID. No implicit table lookup
+// or model mapping. Validate exact row count, blank row and every selected
+// row. Unselected nonblank entries are intentionally not read or certified.
+pub fn DecodeCtcText(decoded: CtcDecode.CtcDecodeResult, pieces: List<string>, roles: List<string>,
+    mode: string, dropInitialMarker: bool, maxPieceBytes: int32,
+    maxSelectedPieceBytes: int64, maxTextBytes: int64) -> CtcTextResult {
+    if (!ValidTextReceipt(decoded)) { return RefuseText("InvalidCtcReceipt"); }
+    if ((mode != "LiteralUtf8" && mode != "Metaspace") ||
+        (dropInitialMarker && mode != "Metaspace") ||
+        maxPieceBytes < 1 || maxPieceBytes > 1024 ||
+        maxSelectedPieceBytes < 0 || maxSelectedPieceBytes > 16777216 ||
+        maxTextBytes < 0 || maxTextBytes > 16777216) {
+        return RefuseText("InvalidTextPolicyOrBudget");
+    }
+    if (pieces.Len() != decoded.VocabularySize || roles.Len() != decoded.VocabularySize ||
+        roles.Get(decoded.BlankId) != "Blank" || pieces.Get(decoded.BlankId) != "") {
+        return RefuseText("InvalidTokenTable");
+    }
+    const metaspace = mode == "Metaspace";
+    const mapped: List<CtcMappedSpan> = List.New();
+    var selectedBytes: int64 = 0;
+    var textBytes: int64 = 0;
+    var prevEnd: int32 = 0;
+    var prevId: int32 = -1;
+    var firstTextPiece = true;
+    for i in 0..decoded.Tokens.Len() {
+        const span = decoded.Tokens.Get(i);
+        const id = span.TokenId;
+        if (id < 0 || id >= decoded.VocabularySize || id == decoded.BlankId ||
+            span.StartFrame < prevEnd || span.EndFrameExclusive <= span.StartFrame ||
+            span.EndFrameExclusive > decoded.FrameCount ||
+            (id == prevId && span.StartFrame == prevEnd) ||
+            span.StartUs != decoded.OriginUs + span.StartFrame as int64 * decoded.FrameHopUs ||
+            span.EndUsExclusive != decoded.OriginUs + span.EndFrameExclusive as int64 * decoded.FrameHopUs) {
+            return RefuseText("InvalidTokenSpan");
+        }
+        const role = roles.Get(id);
+        if (!ValidPieceRole(role)) { return RefuseText("InvalidTokenRole"); }
+        const piece = pieces.Get(id);
+        // String scalar count precheck cannot exclude any accepted UTF-8
+        // piece of <= maxPieceBytes bytes; retain the actual byte cap too.
+        if (piece.Len() < 1 || piece.Len() > maxPieceBytes) { return RefuseText("PieceBudget"); }
+        const data = piece.AsBytes();
+        if (data.Len() < 1 || data.Len() > maxPieceBytes) { return RefuseText("PieceBudget"); }
+        if (!ValidPieceBytes(data, role)) { return RefuseText("InvalidTokenPiece"); }
+        selectedBytes += data.Len() as int64;
+        if (selectedBytes > maxSelectedPieceBytes) { return RefuseText("SelectedPieceBudget"); }
+        const textStart = textBytes;
+        if (role == "Text") {
+            const rendered = RenderedLength(data, metaspace, dropInitialMarker && firstTextPiece);
+            firstTextPiece = false;
+            textBytes += rendered as int64;
+            if (textBytes > maxTextBytes) { return RefuseText("TextBudget"); }
+        }
+        mapped.Push(new CtcMappedSpan {
+            TokenId: id, Role: role, Piece: piece, StartFrame: span.StartFrame,
+            EndFrameExclusive: span.EndFrameExclusive, StartUs: span.StartUs,
+            EndUsExclusive: span.EndUsExclusive, TextByteStart: textStart as int32,
+            TextByteEndExclusive: textBytes as int32
+        });
+        prevEnd = span.EndFrameExclusive;
+        prevId = id;
+    }
+
+    // Allocate exactly the admitted text byte extent once; no quadratic
+    // string concatenation. Render from detached scalar span metadata.
+    const output = Bytes.New(textBytes as int32);
+    var cursor: int32 = 0;
+    firstTextPiece = true;
+    for i in 0..mapped.Len() {
+        const span = mapped.Get(i);
+        if (cursor != span.TextByteStart) { return RefuseText("TextExtentMismatch"); }
+        if (span.Role == "Text") {
+            const data = span.Piece.AsBytes();
+            const dropFirst = dropInitialMarker && firstTextPiece;
+            firstTextPiece = false;
+            var j: int32 = 0;
+            while (j < data.Len()) {
+                if (metaspace && IsMetaspaceAt(data, j)) {
+                    if (!(dropFirst && j == 0)) {
+                        if (cursor >= span.TextByteEndExclusive) { return RefuseText("TextExtentMismatch"); }
+                        output.Set(cursor, 32);
+                        cursor += 1;
+                    }
+                    j += 3;
+                } else {
+                    if (cursor >= span.TextByteEndExclusive) { return RefuseText("TextExtentMismatch"); }
+                    output.Set(cursor, data[j]);
+                    cursor += 1;
+                    j += 1;
+                }
+            }
+        }
+        if (cursor != span.TextByteEndExclusive) { return RefuseText("TextExtentMismatch"); }
+    }
+    if (cursor != output.Len() || !Utf8.valid(output)) { return RefuseText("TextExtentMismatch"); }
+    return new CtcTextResult {
+        Ok: true, Code: "", Format: "WangCtcText1", Text: output.AsString(),
+        TextBytes: cursor, SelectedPieceBytes: selectedBytes, Spans: mapped
+    };
+}

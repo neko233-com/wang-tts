@@ -8,6 +8,7 @@ import "./Activation.wang" as Activation;
 import "./CtcDecode.wang" as CtcDecode;
 import "./Attention.wang" as Attention;
 import "./Rotary.wang" as Rotary;
+import "./CtcText.wang" as CtcText;
 
 pub class VoiceProfile {
     Id: string;
@@ -185,4 +186,12 @@ pub fn SelfAttention(query: List<float64>, key: List<float64>, value: List<float
 // Explicit bounded rotary phase application; no model-specific phase generation.
 pub fn ApplyRotary(input: List<float64>, cosine: List<float64>, sine: List<float64>, rows: int32, features: int32, rotaryFeatures: int32, layout: string, maxElements: int64) -> Tensor.TensorResult {
     return Rotary.ApplyRotary(input,cosine,sine,rows,features,rotaryFeatures,layout,maxElements);
+}
+
+// Explicit caller token table rendering; no actual speech or model tokenizer.
+pub fn DecodeCtcText(decoded: CtcDecode.CtcDecodeResult, pieces: List<string>, roles: List<string>,
+    mode: string, dropInitialMarker: bool, maxPieceBytes: int32,
+    maxSelectedPieceBytes: int64, maxTextBytes: int64) -> CtcText.CtcTextResult {
+    return CtcText.DecodeCtcText(decoded,pieces,roles,mode,dropInitialMarker,maxPieceBytes,
+        maxSelectedPieceBytes,maxTextBytes);
 }

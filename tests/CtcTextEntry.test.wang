@@ -1,0 +1,28 @@
+import "../src/Lib.wang" as WangTts;
+
+@Test
+fn CtcTextPackageEntry() {
+    const path: List<int64> = List.New();
+    path.Push(0); path.Push(1); path.Push(2); path.Push(3);
+    const decoded = WangTts.CollapseCtcPath(path, 4, 0, 100, 10000, 3);
+    Assert(decoded.Ok);
+    const pieces: List<string> = List.New();
+    pieces.Push(""); pieces.Push("Happy"); pieces.Push("▁猫"); pieces.Push("▁Go");
+    const roles: List<string> = List.New();
+    roles.Push("Blank"); roles.Push("EmotionTag"); roles.Push("Text"); roles.Push("Text");
+    const result = WangTts.DecodeCtcText(decoded,pieces,roles,"Metaspace",true,8,16,6);
+    Assert(result.Ok);
+    AssertEq(result.Text,"猫 Go");
+    AssertEq(result.TextBytes,6);
+    AssertEq(result.SelectedPieceBytes,16);
+    AssertEq(result.Spans.Len(),3);
+    const tag = result.Spans.Get(0);
+    AssertEq(tag.Role,"EmotionTag");
+    AssertEq(tag.TextByteStart,0); AssertEq(tag.TextByteEndExclusive,0);
+    const cat = result.Spans.Get(1);
+    AssertEq(cat.StartUs,20100); AssertEq(cat.EndUsExclusive,30100);
+    AssertEq(cat.TextByteStart,0); AssertEq(cat.TextByteEndExclusive,3);
+    const refused = WangTts.DecodeCtcText(decoded,pieces,roles,"Metaspace",true,8,16,5);
+    Assert(!refused.Ok); AssertEq(refused.Code,"TextBudget");
+    AssertEq(refused.Text,""); AssertEq(refused.Spans.Len(),0);
+}
