@@ -1,0 +1,56 @@
+import "../src/CausalConvolution.wang" as Conv;
+fn Pair(a:float64,b:float64)->List<float64> { const v:List<float64> = List.New(); v.Push(a); v.Push(b); return v; }
+fn Near(a:float64,b:float64) { Assert(Math.Abs(a-b)<0.00000001); }
+@Test
+fn GroupedDilatedStrideAndCeilPadding() {
+    const g=new Conv.ConvGeometry { Rows:5, InputChannels:2, OutputChannels:2, Kernel:3, Stride:2, Dilation:2, Groups:2 };
+    const input:List<float64> = List.New();
+    for i in 1..6 { input.Push(i as float64); input.Push((i*10) as float64); }
+    const w:List<float64> = List.New(); w.Push(1.0); w.Push(2.0); w.Push(3.0); w.Push(-1.0); w.Push(0.0); w.Push(2.0);
+    const bias=Pair(0.5,-1.0);
+    const r=Conv.CausalConv1D(input,w,bias,g,24,18);
+    Assert(r.Ok); AssertEq(r.Rows,3); AssertEq(r.Channels,2); AssertEq(r.Values.Len(),6);
+    Near(r.Values.Get(0),6.5); Near(r.Values.Get(1),39.0);
+    Near(r.Values.Get(2),16.5); Near(r.Values.Get(3),79.0);
+    Near(r.Values.Get(4),10.5); Near(r.Values.Get(5),-21.0);
+    AssertEq(Conv.CausalConv1D(input,w,bias,g,23,18).Code,"ElementBudget");
+    AssertEq(Conv.CausalConv1D(input,w,bias,g,24,17).Code,"WorkBudget");
+    Near(input.Get(0),1.0);
+}
+@Test
+fn TransposeOrientationBiasAndRightCrop() {
+    const g=new Conv.ConvGeometry { Rows:2, InputChannels:2, OutputChannels:2, Kernel:3, Stride:2, Dilation:1, Groups:1 };
+    const input=Pair(1.0,2.0); input.Push(3.0); input.Push(4.0);
+    const w:List<float64> = List.New();
+    w.Push(1.0); w.Push(2.0); w.Push(3.0); w.Push(-1.0); w.Push(0.0); w.Push(1.0);
+    w.Push(2.0); w.Push(0.0); w.Push(-2.0); w.Push(3.0); w.Push(4.0); w.Push(5.0);
+    const bias=Pair(0.5,-0.5);
+    const r=Conv.CroppedConvTranspose1D(input,w,bias,g,26,48);
+    Assert(r.Ok); AssertEq(r.Rows,4); AssertEq(r.Channels,2); AssertEq(r.Values.Len(),8);
+    Near(r.Values.Get(0),5.5); Near(r.Values.Get(1),4.5);
+    Near(r.Values.Get(2),2.5); Near(r.Values.Get(3),7.5);
+    Near(r.Values.Get(4),10.5); Near(r.Values.Get(5),19.5);
+    Near(r.Values.Get(6),6.5); Near(r.Values.Get(7),15.5);
+    // Uncropped fifth row [1.5,22.5] is deliberately absent.
+    AssertEq(Conv.CroppedConvTranspose1D(input,w,bias,g,25,48).Code,"ElementBudget");
+    AssertEq(Conv.CroppedConvTranspose1D(input,w,bias,g,26,47).Code,"WorkBudget");
+}
+@Test
+fn ShapeAndAtomicNumericRefusals() {
+    const g=new Conv.ConvGeometry { Rows:2, InputChannels:1, OutputChannels:1, Kernel:1, Stride:1, Dilation:1, Groups:1 };
+    const input=Pair(1.0,1000000000000.0);
+    const w:List<float64> = List.New(); w.Push(2.0);
+    const bias:List<float64> = List.New(); bias.Push(0.0);
+    const a=Conv.CausalConv1D(input,w,bias,g,6,2);
+    AssertEq(a.Code,"AccumulationValue"); AssertEq(a.Values.Len(),0); AssertEq(a.Rows,0);
+    const b=Conv.CroppedConvTranspose1D(input,w,bias,g,6,2);
+    AssertEq(b.Code,"AccumulationValue"); AssertEq(b.Values.Len(),0);
+    input.Set(1,1000000000001.0);
+    AssertEq(Conv.CausalConv1D(input,w,bias,g,6,2).Code,"InvalidValue");
+    AssertEq(Conv.CausalConv1D(Pair(0.0,0.0),Pair(0.0,0.0),bias,g,6,2).Code,"InvalidExtent");
+    g.Stride=2;
+    AssertEq(Conv.CausalConv1D(input,w,bias,g,6,2).Code,"InvalidGeometryOrBudget");
+    AssertEq(Conv.CroppedConvTranspose1D(input,w,bias,g,6,2).Code,"InvalidGeometryOrBudget");
+    g.Groups=0;
+    AssertEq(Conv.CausalConv1D(input,w,bias,g,6,2).Code,"InvalidGeometryOrBudget");
+}

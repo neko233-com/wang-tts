@@ -1,0 +1,110 @@
+// Bounded numeric reference for causal convolution and cropped transpose.
+// Token/time-major input/output; PyTorch cross-correlation weight ordering.
+pub class ConvGeometry {
+    Rows: int32;
+    InputChannels: int32;
+    OutputChannels: int32;
+    Kernel: int32;
+    Stride: int32;
+    Dilation: int32;
+    Groups: int32;
+}
+pub class ConvResult {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Channels: int32;
+    Values: List<float64>;
+}
+fn Fail(code:string)->ConvResult {
+    return new ConvResult { Ok:false, Code:code, Rows:0, Channels:0, Values:List.New() };
+}
+fn Valid(v:float64)->bool {
+    if (v!=v) { return false; }
+    return v>=-1000000000000.0 && v<=1000000000000.0;
+}
+fn Finite(values:List<float64>)->bool {
+    for i in 0..values.Len() { if (!Valid(values.Get(i))) { return false; } }
+    return true;
+}
+fn Geometry(g:ConvGeometry)->bool {
+    if (g.Rows<1 || g.Rows>65536 || g.InputChannels<1 || g.InputChannels>4096 ||
+        g.OutputChannels<1 || g.OutputChannels>4096 || g.Kernel<1 || g.Kernel>4096) { return false; }
+    if (g.Stride<1 || g.Stride>4096 || g.Dilation<1 || g.Dilation>4096 || g.Groups<1 || g.Groups>4096) { return false; }
+    return g.InputChannels%g.Groups==0 && g.OutputChannels%g.Groups==0;
+}
+fn Extent(input:List<float64>,weights:List<float64>,bias:List<float64>,g:ConvGeometry,
+    rows:int64,maxElements:int64,maxWork:int64)->string {
+    if (maxElements<1 || maxElements>1048576 || maxWork<1 || maxWork>16777216 || rows<1 || rows>65536) { return "InvalidGeometryOrBudget"; }
+    const inputCount=g.Rows as int64*g.InputChannels as int64;
+    const weightCount=g.OutputChannels as int64*(g.InputChannels/g.Groups) as int64*g.Kernel as int64;
+    const outputCount=rows*g.OutputChannels as int64;
+    if (input.Len() as int64!=inputCount || weights.Len() as int64!=weightCount || bias.Len()!=g.OutputChannels) { return "InvalidExtent"; }
+    if (inputCount+weightCount+g.OutputChannels as int64+outputCount>maxElements) { return "ElementBudget"; }
+    // Conservative candidate multiply-add visits including skipped padding.
+    if (outputCount*(g.InputChannels/g.Groups) as int64*g.Kernel as int64>maxWork) { return "WorkBudget"; }
+    if (!Finite(input) || !Finite(weights) || !Finite(bias)) { return "InvalidValue"; }
+    return "";
+}
+// Effective kernel width (K-1)*D+1; left padding effective-stride,
+// right padding ceil(rows/stride)*stride-rows. Negative left refused.
+pub fn CausalConv1D(input:List<float64>,weights:List<float64>,bias:List<float64>,g:ConvGeometry,maxElements:int64,maxWork:int64)->ConvResult {
+    if (!Geometry(g)) { return Fail("InvalidGeometryOrBudget"); }
+    const effective=(g.Kernel as int64-1)*g.Dilation as int64+1;
+    if (effective<g.Stride as int64) { return Fail("InvalidGeometryOrBudget"); }
+    const rows=(g.Rows as int64+g.Stride as int64-1)/g.Stride as int64;
+    const error=Extent(input,weights,bias,g,rows,maxElements,maxWork);
+    if (error!="") { return Fail(error); }
+    const left=effective-g.Stride as int64; const inGroup=g.InputChannels/g.Groups; const outGroup=g.OutputChannels/g.Groups;
+    const output:List<float64> = List.New();
+    for row in 0..(rows as int32) {
+        for channel in 0..g.OutputChannels {
+            const group=channel/outGroup; var sum=0.0;
+            for local in 0..inGroup {
+                for k in 0..g.Kernel {
+                    const position=row as int64*g.Stride as int64-left+k as int64*g.Dilation as int64;
+                    if (position>=0 && position<g.Rows as int64) {
+                        const at=(position as int32)*g.InputChannels+group*inGroup+local;
+                        sum+=input.Get(at)*weights.Get((channel*inGroup+local)*g.Kernel+k);
+                        if (!Valid(sum)) { return Fail("AccumulationValue"); }
+                    }
+                }
+            }
+            const value=sum+bias.Get(channel);
+            if (!Valid(value)) { return Fail("OutputValue"); }
+            output.Push(value);
+        }
+    }
+    return new ConvResult { Ok:true, Code:"", Rows:rows as int32, Channels:g.OutputChannels, Values:output };
+}
+// Dilation-one, groups-one ConvTranspose1D with raw weight layout
+// [inputChannels,outputChannels,kernel], no internal padding. The right
+// kernel-stride tail is omitted, so only rows*stride outputs are allocated.
+pub fn CroppedConvTranspose1D(input:List<float64>,weights:List<float64>,bias:List<float64>,g:ConvGeometry,maxElements:int64,maxWork:int64)->ConvResult {
+    if (!Geometry(g) || g.Dilation!=1 || g.Groups!=1 || g.Kernel<g.Stride) { return Fail("InvalidGeometryOrBudget"); }
+    const rows=g.Rows as int64*g.Stride as int64;
+    const error=Extent(input,weights,bias,g,rows,maxElements,maxWork);
+    if (error!="") { return Fail(error); }
+    const output:List<float64> = List.New();
+    for row in 0..(rows as int32) {
+        for channel in 0..g.OutputChannels {
+            var sum=0.0;
+            for local in 0..g.InputChannels {
+                for k in 0..g.Kernel {
+                    const numerator=row-k;
+                    if (numerator>=0 && numerator%g.Stride==0) {
+                        const position=numerator/g.Stride;
+                        if (position<g.Rows) {
+                            sum+=input.Get(position*g.InputChannels+local)*weights.Get((local*g.OutputChannels+channel)*g.Kernel+k);
+                            if (!Valid(sum)) { return Fail("AccumulationValue"); }
+                        }
+                    }
+                }
+            }
+            const value=sum+bias.Get(channel);
+            if (!Valid(value)) { return Fail("OutputValue"); }
+            output.Push(value);
+        }
+    }
+    return new ConvResult { Ok:true, Code:"", Rows:rows as int32, Channels:g.OutputChannels, Values:output };
+}
