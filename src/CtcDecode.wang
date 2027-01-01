@@ -1,0 +1,141 @@
+// Pure Wang greedy CTC alignment-path utilities for caller-owned local logits.
+// No tokenizer/model, speech recognition, forced alignment or semantic claims.
+pub class CtcRowResult {
+    Ok: bool;
+    Code: string;
+    TokenId: int32;
+}
+
+pub class CtcTokenSpan {
+    TokenId: int32;
+    StartFrame: int32;
+    EndFrameExclusive: int32;
+    StartUs: int64;
+    EndUsExclusive: int64;
+}
+
+pub class CtcDecodeResult {
+    Ok: bool;
+    Code: string;
+    Format: string;
+    FrameCount: int32;
+    VocabularySize: int32;
+    BlankId: int32;
+    OriginUs: int64;
+    FrameHopUs: int64;
+    EndUsExclusive: int64;
+    Tokens: List<CtcTokenSpan>;
+}
+
+fn RefuseCtc(code: string) -> CtcDecodeResult {
+    return new CtcDecodeResult {
+        Ok: false, Code: code, Format: "", FrameCount: 0, VocabularySize: 0,
+        BlankId: 0, OriginUs: 0, FrameHopUs: 0, EndUsExclusive: 0, Tokens: List.New()
+    };
+}
+
+fn ValidCtcLogit(value: float64) -> bool {
+    // Wang ordered NaN comparisons trap, so unordered check comes first.
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+
+// Exact finite argmax, ties go to the lowest token ID. No softmax or score
+// calibration is needed or implied; -1 means a rejected nonfinite/range row.
+fn CtcArgmaxAt(logits: List<float64>, offset: int32, vocabularySize: int32) -> int32 {
+    var best = logits.Get(offset);
+    if (!ValidCtcLogit(best)) { return -1; }
+    var token: int32 = 0;
+    for id in 1..vocabularySize {
+        const value = logits.Get(offset + id);
+        if (!ValidCtcLogit(value)) { return -1; }
+        if (value > best) { best = value; token = id; }
+    }
+    return token;
+}
+
+// Streaming callers may retain one admitted row's ID at a time; the complete
+// path must subsequently be collapsed together (not independent chunks).
+pub fn GreedyCtcRow(logits: List<float64>, vocabularySize: int32) -> CtcRowResult {
+    if (vocabularySize < 1 || vocabularySize > 65536 || logits.Len() != vocabularySize) {
+        return new CtcRowResult { Ok: false, Code: "InvalidLogitExtent", TokenId: -1 };
+    }
+    const id = CtcArgmaxAt(logits, 0, vocabularySize);
+    if (id < 0) { return new CtcRowResult { Ok: false, Code: "InvalidLogit", TokenId: -1 }; }
+    return new CtcRowResult { Ok: true, Code: "", TokenId: id };
+}
+
+fn ValidCtcGeometry(frames: int32, vocabularySize: int32, blankId: int32,
+    originUs: int64, frameHopUs: int64, maxTokens: int32) -> bool {
+    // With <=1M frames and <=1M us hop, duration <=10^12 us;
+    // origin <=9*10^15 us means all computed boundaries fit signed int64.
+    return frames >= 1 && frames <= 1000000 && vocabularySize >= 1 &&
+        vocabularySize <= 65536 && blankId >= 0 && blankId < vocabularySize &&
+        originUs >= 0 && originUs <= 9000000000000000 &&
+        frameHopUs >= 1 && frameHopUs <= 1000000 &&
+        maxTokens >= 1 && maxTokens <= 65536;
+}
+
+fn MakeCtcSpan(id: int32, start: int32, end: int32, origin: int64, hop: int64) -> CtcTokenSpan {
+    return new CtcTokenSpan {
+        TokenId: id, StartFrame: start, EndFrameExclusive: end,
+        StartUs: origin + start as int64 * hop, EndUsExclusive: origin + end as int64 * hop
+    };
+}
+
+// CTC collapse: merge consecutive identical IDs first, then remove blank
+// runs. A blank separates identical nonblank runs. Span times describe the
+// raw greedy path grid, not verified phoneme/word or speech boundaries.
+pub fn CollapseCtcPath(path: List<int64>, vocabularySize: int32, blankId: int32,
+    originUs: int64, frameHopUs: int64, maxTokens: int32) -> CtcDecodeResult {
+    const frames = path.Len();
+    if (!ValidCtcGeometry(frames, vocabularySize, blankId, originUs, frameHopUs, maxTokens)) {
+        return RefuseCtc("InvalidCtcGeometry");
+    }
+    const tokens: List<CtcTokenSpan> = List.New();
+    var active = blankId;
+    var begin: int32 = 0;
+    for frame in 0..frames {
+        const raw = path.Get(frame);
+        if (raw < 0 || raw >= vocabularySize as int64) { return RefuseCtc("InvalidTokenId"); }
+        const id = raw as int32;
+        if (id != active) {
+            if (active != blankId) {
+                if (tokens.Len() >= maxTokens) { return RefuseCtc("TokenBudget"); }
+                tokens.Push(MakeCtcSpan(active, begin, frame, originUs, frameHopUs));
+            }
+            active = id;
+            begin = frame;
+        }
+    }
+    if (active != blankId) {
+        if (tokens.Len() >= maxTokens) { return RefuseCtc("TokenBudget"); }
+        tokens.Push(MakeCtcSpan(active, begin, frames, originUs, frameHopUs));
+    }
+    return new CtcDecodeResult {
+        Ok: true, Code: "", Format: "WangCtcGreedy1", FrameCount: frames,
+        VocabularySize: vocabularySize, BlankId: blankId, OriginUs: originUs,
+        FrameHopUs: frameHopUs, EndUsExclusive: originUs + frames as int64 * frameHopUs,
+        Tokens: tokens
+    };
+}
+
+// Convenience for an already-owned exact row-major logit matrix. The caller
+// cap covers matrix logical values only; the temporary path has <=1M IDs.
+pub fn DecodeCtcGreedy(logits: List<float64>, frames: int32, vocabularySize: int32, blankId: int32,
+    originUs: int64, frameHopUs: int64, maxLogitValues: int64, maxTokens: int32) -> CtcDecodeResult {
+    if (!ValidCtcGeometry(frames, vocabularySize, blankId, originUs, frameHopUs, maxTokens)) {
+        return RefuseCtc("InvalidCtcGeometry");
+    }
+    if (maxLogitValues < 1 || maxLogitValues > 16777216) { return RefuseCtc("InvalidLogitBudget"); }
+    const values = frames as int64 * vocabularySize as int64;
+    if (values > maxLogitValues) { return RefuseCtc("LogitBudget"); }
+    if (values != logits.Len() as int64) { return RefuseCtc("InvalidLogitExtent"); }
+    const path: List<int64> = List.New();
+    for frame in 0..frames {
+        const token = CtcArgmaxAt(logits, frame * vocabularySize, vocabularySize);
+        if (token < 0) { return RefuseCtc("InvalidLogit"); }
+        path.Push(token as int64);
+    }
+    return CollapseCtcPath(path, vocabularySize, blankId, originUs, frameHopUs, maxTokens);
+}

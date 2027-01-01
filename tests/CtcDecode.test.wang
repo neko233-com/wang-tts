@@ -1,0 +1,133 @@
+import "../src/CtcDecode.wang" as Ctc;
+
+fn PathFixture() -> List<int64> {
+    const path: List<int64> = List.New();
+    path.Push(0); path.Push(1); path.Push(1); path.Push(0); path.Push(1);
+    path.Push(2); path.Push(2); path.Push(0); path.Push(0); path.Push(2);
+    return path;
+}
+
+fn LogitFixture(path: List<int64>, vocabularySize: int32) -> List<float64> {
+    const logits: List<float64> = List.New();
+    for frame in 0..path.Len() {
+        const id = path.Get(frame);
+        for token in 0..vocabularySize {
+            if (token as int64 == id) { logits.Push(5.0); }
+            else { logits.Push(-1.0); }
+        }
+    }
+    return logits;
+}
+
+@Test
+fn CollapseBlankRepeatAndExactRunTimes() {
+    const path = PathFixture();
+    const result = Ctc.CollapseCtcPath(path, 3, 0, 1000, 10000, 4);
+    Assert(result.Ok);
+    AssertEq(result.Format, "WangCtcGreedy1");
+    AssertEq(result.FrameCount, 10);
+    AssertEq(result.EndUsExclusive, 101000);
+    AssertEq(result.Tokens.Len(), 4);
+    const first = result.Tokens.Get(0);
+    AssertEq(first.TokenId, 1);
+    AssertEq(first.StartFrame, 1);
+    AssertEq(first.EndFrameExclusive, 3);
+    AssertEq(first.StartUs, 11000);
+    AssertEq(first.EndUsExclusive, 31000);
+    const second = result.Tokens.Get(1);
+    AssertEq(second.TokenId, 1);
+    AssertEq(second.StartFrame, 4);
+    AssertEq(second.EndFrameExclusive, 5);
+    const third = result.Tokens.Get(2);
+    AssertEq(third.TokenId, 2);
+    AssertEq(third.StartUs, 51000);
+    AssertEq(third.EndUsExclusive, 71000);
+    const last = result.Tokens.Get(3);
+    AssertEq(last.TokenId, 2);
+    AssertEq(last.StartFrame, 9);
+    AssertEq(last.EndFrameExclusive, 10);
+    AssertEq(last.EndUsExclusive, 101000);
+    AssertEq(path.Get(3), 0);
+    AssertEq(path.Len(), 10);
+    const logits = LogitFixture(path, 3);
+    const matrix = Ctc.DecodeCtcGreedy(logits, 10, 3, 0, 1000, 10000, 30, 4);
+    Assert(matrix.Ok);
+    AssertEq(matrix.Tokens.Len(), 4);
+    for i in 0..4 {
+        AssertEq(matrix.Tokens.Get(i).TokenId, result.Tokens.Get(i).TokenId);
+        AssertEq(matrix.Tokens.Get(i).StartFrame, result.Tokens.Get(i).StartFrame);
+        AssertEq(matrix.Tokens.Get(i).EndFrameExclusive, result.Tokens.Get(i).EndFrameExclusive);
+    }
+    Assert(logits.Get(1) == -1.0);
+}
+
+@Test
+fn LowestTieNonzeroBlankAndAllBlank() {
+    const logits: List<float64> = List.New();
+    logits.Push(1.0); logits.Push(1.0); logits.Push(1.0);
+    logits.Push(0.0); logits.Push(-1.0); logits.Push(0.0);
+    logits.Push(0.0); logits.Push(0.0); logits.Push(2.0);
+    logits.Push(-1.0); logits.Push(0.0); logits.Push(0.0);
+    const result = Ctc.DecodeCtcGreedy(logits, 4, 3, 2, 0, 20000, 12, 2);
+    Assert(result.Ok);
+    AssertEq(result.Tokens.Len(), 2);
+    AssertEq(result.Tokens.Get(0).TokenId, 0);
+    AssertEq(result.Tokens.Get(0).StartFrame, 0);
+    AssertEq(result.Tokens.Get(0).EndFrameExclusive, 2);
+    AssertEq(result.Tokens.Get(1).TokenId, 1);
+    AssertEq(result.Tokens.Get(1).StartUs, 60000);
+    const row: List<float64> = List.New();
+    row.Push(1.0); row.Push(1.0); row.Push(1.0);
+    const chosen = Ctc.GreedyCtcRow(row, 3);
+    Assert(chosen.Ok);
+    AssertEq(chosen.TokenId, 0);
+    const allBlank: List<int64> = List.New();
+    allBlank.Push(2); allBlank.Push(2);
+    const empty = Ctc.CollapseCtcPath(allBlank, 3, 2, 0, 20000, 1);
+    Assert(empty.Ok);
+    AssertEq(empty.Tokens.Len(), 0);
+    AssertEq(empty.EndUsExclusive, 40000);
+}
+
+@Test
+fn GeometryExtentAndLateTokenRefusalAreAtomic() {
+    const path = PathFixture();
+    const limited = Ctc.CollapseCtcPath(path, 3, 0, 0, 10000, 3);
+    Assert(!limited.Ok);
+    AssertEq(limited.Code, "TokenBudget");
+    AssertEq(limited.FrameCount, 0);
+    AssertEq(limited.Tokens.Len(), 0);
+    const late = PathFixture();
+    late.Push(3);
+    const refused = Ctc.CollapseCtcPath(late, 3, 0, 0, 10000, 8);
+    AssertEq(refused.Code, "InvalidTokenId");
+    AssertEq(refused.Tokens.Len(), 0);
+    AssertEq(Ctc.CollapseCtcPath(path, 3, 3, 0, 10000, 4).Code, "InvalidCtcGeometry");
+    AssertEq(Ctc.CollapseCtcPath(path, 65537, 0, 0, 10000, 4).Code, "InvalidCtcGeometry");
+    AssertEq(Ctc.CollapseCtcPath(path, 3, 0, -1, 10000, 4).Code, "InvalidCtcGeometry");
+    AssertEq(Ctc.CollapseCtcPath(path, 3, 0, 9000000000000001, 10000, 4).Code, "InvalidCtcGeometry");
+    AssertEq(Ctc.CollapseCtcPath(path, 3, 0, 0, 0, 4).Code, "InvalidCtcGeometry");
+    const logits = LogitFixture(path, 3);
+    AssertEq(Ctc.DecodeCtcGreedy(logits, 10, 3, 0, 0, 10000, 29, 4).Code, "LogitBudget");
+    AssertEq(Ctc.DecodeCtcGreedy(logits, 9, 3, 0, 0, 10000, 30, 4).Code, "InvalidLogitExtent");
+    AssertEq(Ctc.DecodeCtcGreedy(logits, 1000000, 65536, 0, 0, 10000, 16777216, 4).Code, "LogitBudget");
+    AssertEq(Ctc.GreedyCtcRow(logits, 29).Code, "InvalidLogitExtent");
+}
+
+@Test
+fn NonfiniteOrOversizedLogitsRefuseBeforeReturningTokens() {
+    const logits: List<float64> = List.New();
+    logits.Push(0.0); logits.Push(1.0);
+    logits.Push(2.0); logits.Push(1.0);
+    logits.Push(0.0); logits.Push(Math.Sqrt(-1.0));
+    const nan = Ctc.DecodeCtcGreedy(logits, 3, 2, 0, 0, 10000, 6, 2);
+    AssertEq(nan.Code, "InvalidLogit");
+    AssertEq(nan.Tokens.Len(), 0);
+    logits.Set(5, 1000000000001.0);
+    AssertEq(Ctc.DecodeCtcGreedy(logits, 3, 2, 0, 0, 10000, 6, 2).Code, "InvalidLogit");
+    const row: List<float64> = List.New();
+    row.Push(Math.Exp(1000.0)); row.Push(1.0);
+    AssertEq(Ctc.GreedyCtcRow(row, 2).Code, "InvalidLogit");
+    row.Set(0, -Math.Exp(1000.0));
+    AssertEq(Ctc.GreedyCtcRow(row, 2).Code, "InvalidLogit");
+}

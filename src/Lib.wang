@@ -5,6 +5,7 @@ import "./Tensor.wang" as Tensor;
 import "./AudioFeatures.wang" as AudioFeatures;
 import "./WeightWindow.wang" as WeightWindow;
 import "./Activation.wang" as Activation;
+import "./CtcDecode.wang" as CtcDecode;
 
 pub class VoiceProfile {
     Id: string;
@@ -156,4 +157,20 @@ pub fn SoftmaxRows(input: List<float64>, rows: int32, columns: int32, maxElement
 }
 pub fn SwiGlu(gate: List<float64>, linear: List<float64>, rows: int32, columns: int32, maxElements: int64) -> Tensor.TensorResult {
     return Activation.SwiGlu(gate,linear,rows,columns,maxElements);
+}
+
+// Greedy local CTC token paths; no actual ASR or model execution.
+pub fn GreedyCtcRow(logits: List<float64>, vocabularySize: int32) -> CtcDecode.CtcRowResult {
+    return CtcDecode.GreedyCtcRow(logits, vocabularySize);
+}
+
+pub fn CollapseCtcPath(path: List<int64>, vocabularySize: int32, blankId: int32,
+    originUs: int64, frameHopUs: int64, maxTokens: int32) -> CtcDecode.CtcDecodeResult {
+    return CtcDecode.CollapseCtcPath(path, vocabularySize, blankId, originUs, frameHopUs, maxTokens);
+}
+
+pub fn DecodeCtcGreedy(logits: List<float64>, frames: int32, vocabularySize: int32, blankId: int32,
+    originUs: int64, frameHopUs: int64, maxLogitValues: int64, maxTokens: int32) -> CtcDecode.CtcDecodeResult {
+    return CtcDecode.DecodeCtcGreedy(logits, frames, vocabularySize, blankId, originUs, frameHopUs,
+        maxLogitValues, maxTokens);
 }

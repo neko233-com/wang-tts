@@ -30,3 +30,7 @@
 `PlanWeightWindow` 和 `DecodeWeightWindow` 重新校验 SafeTensors 头部和张量范围，按调用方提供的逻辑文件长度规划绝对偏移，将调用方提供的 F32/F16/BF16 小端字节转换为精确有限 binary64 数值。拒绝 NaN/Inf、范围或长度不匹配；不会自动读取文件、完整权重或网络。单次最多 1M 逻辑值、F32 4MiB，仅接受调用方提供的局部数据，文件身份、实际长度、哈希和字节来源必须独立验证。详见 [模型权重分块](docs/WeightWindow.md)。官方 Wang1.1.0 macOS ARM64 CWANG=0：直接源码严格检查通过，VM/WBC/Native 各4/4，包括真实三种 dtype 解码的小权重接入 Gather/Dense 和仅四字节的 1TiB 逻辑张量末值验证。另一个本地包入口样例 VM/WBC/Native 各1/1，包入口/样例严格所有权检查通过。
 
 `SoftmaxRows`、`SwiGlu` 是有界 CPU 标量参考激活函数，使用稳定的最大值偏移和分符号 sigmoid、严格校验形状、逻辑元素预算和 NaN，拒绝时无部分结果。详见 [激活函数](docs/Activation.md)。直接源码严格检查通过，VM/WBC/Native 各4/4。另一个本地包入口样例 VM/WBC/Native 各1/1，包入口/样例严格所有权检查通过。尚未实现完整注意力/语音模型、GPU、量化或真实语音推理；未验证模型音质、其他平台、吞吐量或远程安装。
+
+## CTC 贪心 token 序列解码
+
+包入口 `GreedyCtcRow`、`CollapseCtcPath`、`DecodeCtcGreedy` 接受调用方提供的数值 logits 或有界 token 路径，确定性最低 ID 并列选择、先合并相邻重复再去 blank，并记录明确的帧网格起止时间。非法形状、token 预算、NaN/无穷值或越界数值拒绝，不返回部分结果。不代表已实现 ASR、tokenizer、真正语音时间对齐、置信度、身份或语义理解。详见 [CTC 契约](docs/CtcDecode.md)。实际官方 Wang1.1.0 macOS ARM64 CWANG=0：严格检查 14 函数、2 模块、零诊断；4 个直接合成用例分别通过 VM/WBC/Native。另一个本地公共入口样例分别通过 VM/WBC/Native 各 1/1，包入口与样例严格所有权检查通过；未验证远程安装、真实模型或其他平台。

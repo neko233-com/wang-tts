@@ -1,0 +1,33 @@
+import "../src/Lib.wang" as WangTts;
+
+@Test
+fn CtcDecodePackageEntry() {
+    const row: List<float64> = List.New();
+    row.Push(1.0); row.Push(1.0);
+    const picked = WangTts.GreedyCtcRow(row, 2);
+    Assert(picked.Ok);
+    AssertEq(picked.TokenId, 0);
+    const path: List<int64> = List.New();
+    path.Push(0); path.Push(1); path.Push(1); path.Push(0); path.Push(1);
+    const collapsed = WangTts.CollapseCtcPath(path, 2, 0, 100, 10000, 2);
+    Assert(collapsed.Ok);
+    AssertEq(collapsed.Tokens.Len(), 2);
+    AssertEq(collapsed.Tokens.Get(0).TokenId, 1);
+    AssertEq(collapsed.Tokens.Get(0).StartUs, 10100);
+    AssertEq(collapsed.Tokens.Get(0).EndUsExclusive, 30100);
+    AssertEq(collapsed.Tokens.Get(1).StartUs, 40100);
+    AssertEq(collapsed.Tokens.Get(1).EndUsExclusive, 50100);
+    const logits: List<float64> = List.New();
+    for frame in 0..5 {
+        if (path.Get(frame) == 0) { logits.Push(2.0); logits.Push(0.0); }
+        else { logits.Push(0.0); logits.Push(2.0); }
+    }
+    const greedy = WangTts.DecodeCtcGreedy(logits, 5, 2, 0, 100, 10000, 10, 2);
+    Assert(greedy.Ok);
+    AssertEq(greedy.Tokens.Len(), 2);
+    AssertEq(greedy.Tokens.Get(1).StartFrame, 4);
+    AssertEq(greedy.EndUsExclusive, 50100);
+    const refused = WangTts.DecodeCtcGreedy(logits, 5, 2, 0, 100, 10000, 10, 1);
+    AssertEq(refused.Code, "TokenBudget");
+    AssertEq(refused.Tokens.Len(), 0);
+}
