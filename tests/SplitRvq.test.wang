@@ -1,0 +1,54 @@
+import "../src/SplitRvq.wang" as Rvq;
+fn Pair(a:float64,b:float64)->List<float64> { const values:List<float64> = List.New(); values.Push(a); values.Push(b); return values; }
+fn Triple(a:float64,b:float64,c:float64)->List<float64> { const values=Pair(a,b); values.Push(c); return values; }
+fn Quad(a:float64,b:float64,c:float64,d:float64)->List<float64> { const values=Triple(a,b,c); values.Push(d); return values; }
+fn Codes(n:int32)->List<int64> { const values:List<int64> = List.New(); for i in 0..n { values.Push((i%3) as int64); } return values; }
+fn Near(a:float64,b:float64) { Assert(Math.Abs(a-b)<0.00000001); }
+@Test
+fn QwenSixteenGroupSplitProjectionAndClamp() {
+    const codes=Codes(32); const sums:List<float64> = List.New(); const usage:List<float64> = List.New();
+    for frame in 0..2 {
+        for group in 0..16 {
+            if (frame==0 && group==0) { sums.Push(2.0); sums.Push(4.0); usage.Push(2.0); }
+            else if (frame==1 && group==0) { sums.Push(0.00001); sums.Push(-0.00002); usage.Push(-3.0); }
+            else if (frame==0) { sums.Push(0.5); sums.Push(1.0); usage.Push(1.0); }
+            else { sums.Push(2.0); sums.Push(4.0); usage.Push(4.0); }
+        }
+    }
+    const semantic=Quad(2.0,0.0,0.0,3.0); const acoustic=Quad(0.0,1.0,1.0,0.0);
+    const result=Rvq.DecodeQwen12HzSelectedRvqReference(codes,sums,usage,semantic,acoustic,2,2,2,144,148);
+    Assert(result.Ok); AssertEq(result.Frames,2); AssertEq(result.Channels,2); AssertEq(result.Values.Len(),4);
+    Near(result.Values.Get(0),17.0); Near(result.Values.Get(1),13.5);
+    Near(result.Values.Get(2),17.0); Near(result.Values.Get(3),1.5);
+    Near(usage.Get(16),-3.0); Near(sums.Get(32),0.00001);
+    AssertEq(Rvq.DecodeQwen12HzSelectedRvqReference(codes,sums,usage,semantic,acoustic,2,2,2,143,148).Code,"ElementBudget");
+    AssertEq(Rvq.DecodeQwen12HzSelectedRvqReference(codes,sums,usage,semantic,acoustic,2,2,2,144,147).Code,"WorkBudget");
+}
+@Test
+fn GenericSplitSeparateProjectionAndExactBudgets() {
+    const geometry=new Rvq.SplitRvqGeometry { Frames:1, Groups:3, SemanticGroups:2, CodebookSize:3, Dimension:1, OutputChannels:2, Epsilon:0.00001 };
+    const codes=Codes(3); const sums=Triple(4.0,9.0,5.0); const usage=Triple(2.0,3.0,1.0);
+    const semantic=Pair(2.0,-1.0); const acoustic=Pair(3.0,4.0);
+    const result=Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,12);
+    Assert(result.Ok); AssertEq(result.Values.Len(),2); Near(result.Values.Get(0),25.0); Near(result.Values.Get(1),15.0);
+    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,16,12).Code,"ElementBudget");
+    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,11).Code,"WorkBudget");
+    codes.Set(2,3); AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,12).Code,"InvalidCode");
+    codes.Set(2,2); geometry.Epsilon=0.0;
+    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,17,12).Code,"InvalidGeometryOrBudget");
+}
+@Test
+fn InvalidExtentAndAtomicLateNumericRefusal() {
+    const geometry=new Rvq.SplitRvqGeometry { Frames:2, Groups:2, SemanticGroups:1, CodebookSize:3, Dimension:1, OutputChannels:1, Epsilon:0.00001 };
+    const codes=Codes(4); const sums=Quad(1.0,1.0,1000000000000.0,1.0); const usage=Quad(1.0,1.0,1.0,1.0);
+    const semantic:List<float64> = List.New(); semantic.Push(2.0);
+    const acoustic:List<float64> = List.New(); acoustic.Push(1.0);
+    const late=Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,18,14);
+    AssertEq(late.Code,"ProjectionValue"); AssertEq(late.Values.Len(),0); AssertEq(late.Frames,0);
+    usage.Set(2,0.0);
+    const dequant=Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,18,14);
+    AssertEq(dequant.Code,"DequantValue"); AssertEq(dequant.Values.Len(),0);
+    usage.Set(2,1000000000001.0);
+    AssertEq(Rvq.DecodeSplitResidualRows(codes,sums,usage,semantic,acoustic,geometry,18,14).Code,"InvalidValue");
+    AssertEq(Rvq.DecodeSplitResidualRows(codes,Pair(1.0,1.0),usage,semantic,acoustic,geometry,18,14).Code,"InvalidExtent");
+}

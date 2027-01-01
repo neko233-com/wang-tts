@@ -1,0 +1,110 @@
+// Pure numeric residual vector quantization decoder reference.
+// Caller supplies selected embedding sums and corresponding usage scalars.
+pub class SplitRvqGeometry {
+    Frames: int32;
+    Groups: int32;
+    SemanticGroups: int32;
+    CodebookSize: int32;
+    Dimension: int32;
+    OutputChannels: int32;
+    Epsilon: float64;
+}
+pub class SplitRvqResult {
+    Ok: bool;
+    Code: string;
+    Frames: int32;
+    Channels: int32;
+    Values: List<float64>;
+}
+fn Failure(code:string)->SplitRvqResult {
+    return new SplitRvqResult { Ok:false, Code:code, Frames:0, Channels:0, Values:List.New() };
+}
+fn Valid(v:float64)->bool {
+    if (v!=v) { return false; }
+    return v>=-1000000000000.0 && v<=1000000000000.0;
+}
+fn Finite(values:List<float64>)->bool {
+    for i in 0..values.Len() { if (!Valid(values.Get(i))) { return false; } }
+    return true;
+}
+fn ValidGeometry(g:SplitRvqGeometry)->bool {
+    return g.Frames>=1 && g.Frames<=4096 && g.Groups>=2 && g.Groups<=64 &&
+        g.SemanticGroups>=1 && g.SemanticGroups<g.Groups && g.CodebookSize>=1 && g.CodebookSize<=65536 &&
+        g.Dimension>=1 && g.Dimension<=4096 && g.OutputChannels>=1 && g.OutputChannels<=4096 &&
+        g.Epsilon==g.Epsilon && g.Epsilon>=0.000000000001 && g.Epsilon<=1.0;
+}
+fn Extent(g:SplitRvqGeometry,codes:List<int64>,selectedSums:List<float64>,usage:List<float64>,
+    semanticProjection:List<float64>,acousticProjection:List<float64>,maxElements:int64,maxWork:int64)->string {
+    if (!ValidGeometry(g) || maxElements<1 || maxElements>1048576 || maxWork<1 || maxWork>16777216) { return "InvalidGeometryOrBudget"; }
+    const count=g.Frames as int64*g.Groups as int64; const dim=g.Dimension as int64; const channels=g.OutputChannels as int64;
+    const selected=count*dim; const weights=channels*dim; const output=g.Frames as int64*channels;
+    if (codes.Len() as int64!=count || usage.Len() as int64!=count || selectedSums.Len() as int64!=selected ||
+        semanticProjection.Len() as int64!=weights || acousticProjection.Len() as int64!=weights) { return "InvalidExtent"; }
+    // Logical live numeric inputs, two active split vectors and final output.
+    if (2*count+selected+2*weights+2*dim+output>maxElements) { return "ElementBudget"; }
+    // Each scalar division and accumulation, each projection multiply-add,
+    // and the final independent split addition. No hidden full-table read.
+    if (2*selected+2*output*dim+output>maxWork) { return "WorkBudget"; }
+    for i in 0..codes.Len() { if (codes.Get(i)<0 || codes.Get(i)>=g.CodebookSize as int64) { return "InvalidCode"; } }
+    if (!Finite(selectedSums) || !Finite(usage) || !Finite(semanticProjection) || !Finite(acousticProjection)) { return "InvalidValue"; }
+    return "";
+}
+// Token-major [frames,groups,dimension] selected embedding_sum rows and
+// [frames,groups] cluster_usage. Codes and rows are caller-owned numeric
+// inputs; no assertion that a row is authentic to a vendor checkpoint.
+// Each split dequantizes with embedding_sum / max(usage,epsilon), sums in
+// group order, independently projects with [out,dimension] biasless 1x1
+// matrices, and only then adds the two projected vectors.
+pub fn DecodeSplitResidualRows(codes:List<int64>,selectedSums:List<float64>,usage:List<float64>,
+    semanticProjection:List<float64>,acousticProjection:List<float64>,g:SplitRvqGeometry,
+    maxElements:int64,maxWork:int64)->SplitRvqResult {
+    const error=Extent(g,codes,selectedSums,usage,semanticProjection,acousticProjection,maxElements,maxWork);
+    if (error!="") { return Failure(error); }
+    const semantic:List<float64> = List.New(); const acoustic:List<float64> = List.New();
+    for j in 0..g.Dimension { semantic.Push(0.0); acoustic.Push(0.0); }
+    const output:List<float64> = List.New();
+    for frame in 0..g.Frames {
+        for j in 0..g.Dimension { semantic.Set(j,0.0); acoustic.Set(j,0.0); }
+        for group in 0..g.Groups {
+            const row=frame*g.Groups+group;
+            var denominator=usage.Get(row);
+            if (denominator<g.Epsilon) { denominator=g.Epsilon; }
+            for j in 0..g.Dimension {
+                const value=selectedSums.Get(row*g.Dimension+j)/denominator;
+                if (!Valid(value)) { return Failure("DequantValue"); }
+                if (group<g.SemanticGroups) {
+                    const total=semantic.Get(j)+value;
+                    if (!Valid(total)) { return Failure("SplitSumValue"); }
+                    semantic.Set(j,total);
+                } else {
+                    const total=acoustic.Get(j)+value;
+                    if (!Valid(total)) { return Failure("SplitSumValue"); }
+                    acoustic.Set(j,total);
+                }
+            }
+        }
+        for channel in 0..g.OutputChannels {
+            var first=0.0; var rest=0.0;
+            for j in 0..g.Dimension {
+                const at=channel*g.Dimension+j;
+                first+=semantic.Get(j)*semanticProjection.Get(at);
+                rest+=acoustic.Get(j)*acousticProjection.Get(at);
+                if (!Valid(first) || !Valid(rest)) { return Failure("ProjectionValue"); }
+            }
+            const value=first+rest;
+            if (!Valid(value)) { return Failure("OutputValue"); }
+            output.Push(value);
+        }
+    }
+    return new SplitRvqResult { Ok:true, Code:"", Frames:g.Frames, Channels:g.OutputChannels, Values:output };
+}
+// Source-derived selected-row layout of the 12Hz codec: 1 semantic + 15
+// acoustic, 2048 IDs, min usage 1e-5. Dimensions remain explicit caller
+// reference geometry rather than an assumed checkpoint configuration.
+pub fn DecodeQwen12HzSelectedRvqReference(codes:List<int64>,selectedSums:List<float64>,usage:List<float64>,
+    semanticProjection:List<float64>,acousticProjection:List<float64>,frames:int32,dimension:int32,channels:int32,
+    maxElements:int64,maxWork:int64)->SplitRvqResult {
+    const geometry=new SplitRvqGeometry { Frames:frames, Groups:16, SemanticGroups:1, CodebookSize:2048,
+        Dimension:dimension, OutputChannels:channels, Epsilon:0.00001 };
+    return DecodeSplitResidualRows(codes,selectedSums,usage,semanticProjection,acousticProjection,geometry,maxElements,maxWork);
+}
