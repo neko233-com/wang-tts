@@ -1,0 +1,196 @@
+// Source-derived Qwen3-TTS non-ICL non-streaming talker prefill layout.
+// No tokenizer/model acquisition, code generation or audio synthesis.
+import "./VerifiedQwenInput.wang" as Input;
+import "./VerifiedGroupedLayer.wang" as Layer;
+import "./VerifiedTensorFile.wang" as WeightRead;
+pub class QwenPrefillIdPlan {
+    Ok: bool;
+    Code: string;
+    TextIds: List<int64>;
+    CodecIds: List<int64>;
+    ContentRows: int32;
+    PrefillRows: int32;
+}
+pub class QwenPrefillRows {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Hidden: int32;
+    Values: List<float64>;
+    TrailingText: List<float64>;
+    Work: int64;
+}
+fn BadPlan(code: string) -> QwenPrefillIdPlan {
+    return new QwenPrefillIdPlan { Ok:false, Code:code, TextIds:List.New(), CodecIds:List.New(), ContentRows:0, PrefillRows:0 };
+}
+fn BadRows(code: string) -> QwenPrefillRows {
+    return new QwenPrefillRows { Ok:false, Code:code, Rows:0, Hidden:0, Values:List.New(), TrailingText:List.New(), Work:0 };
+}
+fn LanguageId(language: string) -> int64 {
+    if (language=="auto") { return -1; }
+    if (language=="chinese") { return 2055; }
+    if (language=="english") { return 2050; }
+    if (language=="german") { return 2053; }
+    if (language=="italian") { return 2070; }
+    if (language=="portuguese") { return 2071; }
+    if (language=="spanish") { return 2054; }
+    if (language=="japanese") { return 2058; }
+    if (language=="korean") { return 2064; }
+    if (language=="french") { return 2061; }
+    if (language=="russian") { return 2069; }
+    return -2;
+}
+// Exact full target wrapper. The third role token may be a merged newline
+// with leading user whitespace: preserve it rather than insist on ID198.
+// All content rows must be ordinary base IDs; only the wrapper and these
+// three TTS structural IDs may be special. No ICL/dialect/speaker lookup.
+pub fn PlanQwenNonIclTargetPrefill(full: List<int64>,language: string,hasSpeaker: bool,maxTextRows: int32) -> QwenPrefillIdPlan {
+    const n=full.Len();
+    if (maxTextRows<7 || maxTextRows>4096 || n<9 || n>maxTextRows+2) { return BadPlan("TargetExtent"); }
+    const lang=LanguageId(language);
+    if (lang== -2) { return BadPlan("Language"); }
+    if (full.Get(0)!=151644 || full.Get(1)!=77091 || full.Get(n-5)!=151645 ||
+        full.Get(n-4)!=198 || full.Get(n-3)!=151644 || full.Get(n-2)!=77091 || full.Get(n-1)!=198) {
+        return BadPlan("TargetWrapper");
+    }
+    const text: List<int64> = List.New();
+    text.Push(full.Get(0)); text.Push(full.Get(1));
+    for i in 2..(n-5) {
+        const id=full.Get(i);
+        if (id<0 || id>=151643) { return BadPlan("BaseTokenId"); }
+        text.Push(id);
+    }
+    // Unique projection order: role, content, then bos/eos/pad.
+    text.Push(151672); text.Push(151673); text.Push(151671);
+    const codec: List<int64> = List.New();
+    if (lang== -1) { codec.Push(2155); codec.Push(2156); codec.Push(2157); }
+    else { codec.Push(2154); codec.Push(2156); codec.Push(lang); codec.Push(2157); }
+    codec.Push(2148); codec.Push(2149);
+    var count=codec.Len(); if (hasSpeaker) { count+=1; }
+    const content=n-8;
+    return new QwenPrefillIdPlan { Ok:true, Code:"", TextIds:text, CodecIds:codec, ContentRows:content, PrefillRows:count+content+4 };
+}
+fn Valid(value: float64) -> bool {
+    if (value!=value) { return false; }
+    return value>=-1000000000000.0 && value<=1000000000000.0;
+}
+// Layout only. ProjectedText rows follow Plan.TextIds exactly; Codec rows
+// follow Plan.CodecIds exactly. Speaker vector is explicit, optional, and
+// never interpreted as an identity proof. The full target is revalidated;
+// mutable caller plan receipts are not trusted. Binary64 reference, not
+// bitwise vendor dtype. No partial output on a numeric/budget refusal.
+pub fn ComposeQwenNonIclTargetPrefill(full: List<int64>,language: string,hidden: int32,projectedText: List<float64>,codecRows: List<float64>,speaker: List<float64>,
+    maxTextRows: int32,maxElements: int64,maxWork: int64) -> QwenPrefillRows {
+    if (hidden<1 || hidden>65536 || maxElements<1 || maxElements>1048576 || maxWork<1 || maxWork>16777216 ||
+        (speaker.Len()!=0 && speaker.Len()!=hidden)) { return BadRows("InvalidGeometryOrBudget"); }
+    const hasSpeaker=speaker.Len()>0;
+    const plan=PlanQwenNonIclTargetPrefill(full,language,hasSpeaker,maxTextRows);
+    if (!plan.Ok) { return BadRows(plan.Code); }
+    const h=hidden as int64;
+    const textN=plan.TextIds.Len() as int64*h; const codecN=plan.CodecIds.Len() as int64*h;
+    const outputN=plan.PrefillRows as int64*h;
+    if (projectedText.Len() as int64!=textN || codecRows.Len() as int64!=codecN) { return BadRows("InvalidExtent"); }
+    if (textN+codecN+speaker.Len() as int64+outputN+h>maxElements) { return BadRows("ElementBudget"); }
+    const work=outputN+h;
+    if (work>maxWork) { return BadRows("WorkBudget"); }
+    for i in 0..projectedText.Len() { if (!Valid(projectedText.Get(i))) { return BadRows("TextValue"); } }
+    for i in 0..codecRows.Len() { if (!Valid(codecRows.Get(i))) { return BadRows("CodecValue"); } }
+    for i in 0..speaker.Len() { if (!Valid(speaker.Get(i))) { return BadRows("SpeakerValue"); } }
+    const out: List<float64> = List.New();
+    const tail: List<float64> = List.New();
+    const bos=plan.TextIds.Len()-3; const eos=bos+1; const pad=bos+2;
+    const codecPad=plan.CodecIds.Len()-2; const codecBos=codecPad+1;
+    var count=plan.CodecIds.Len(); if (hasSpeaker) { count+=1; }
+    // First three projected role rows.
+    for i in 0..(3*hidden) { out.Push(projectedText.Get(i)); }
+    // Codec prefill excluding final codec BOS; speaker inserted before pad.
+    for row in 0..(count-1) {
+        var textRow=pad; if (row==count-2) { textRow=bos; }
+        var codecRow=row;
+        if (hasSpeaker && row>codecPad) { codecRow-=1; }
+        for c in 0..hidden {
+            var value=0.0;
+            if (hasSpeaker && row==codecPad) { value=speaker.Get(c); }
+            else { value=codecRows.Get(codecRow*hidden+c); }
+            value+=projectedText.Get(textRow*hidden+c);
+            if (!Valid(value)) { return BadRows("OutputValue"); }
+            out.Push(value);
+        }
+    }
+    // All ordinary content + TTS EOS aligned with codec pad; no duplicated
+    // first token in non-streaming mode.
+    for row in 0..(plan.ContentRows+1) {
+        var textRow=3+row; if (row==plan.ContentRows) { textRow=eos; }
+        for c in 0..hidden {
+            const v=projectedText.Get(textRow*hidden+c)+codecRows.Get(codecPad*hidden+c);
+            if (!Valid(v)) { return BadRows("OutputValue"); }
+            out.Push(v);
+        }
+    }
+    for c in 0..hidden {
+        const p=projectedText.Get(pad*hidden+c); const v=p+codecRows.Get(codecBos*hidden+c);
+        if (!Valid(v)) { return BadRows("OutputValue"); }
+        out.Push(v); tail.Push(p);
+    }
+    if (out.Len() as int64!=outputN || tail.Len()!=hidden) { return BadRows("OutputExtent"); }
+    return new QwenPrefillRows { Ok:true, Code:"", Rows:plan.PrefillRows, Hidden:hidden, Values:out, TrailingText:tail, Work:work };
+}
+
+// Exact source-derived text/codec tensor names. Reference geometry only
+// permits caller-selected hidden widths (small synthetic file validation).
+// Vocabulary extents and structural IDs remain the exact Base profile.
+fn ValidFileNames(text: Input.VerifiedInputFile,codec: Input.VerifiedInputFile) -> bool {
+    if (text.Tensors.Len()!=5 || codec.Tensors.Len()!=1) { return false; }
+    return text.Tensors.Get(0).Name=="talker.model.text_embedding.weight" &&
+        text.Tensors.Get(1).Name=="talker.text_projection.linear_fc1.weight" &&
+        text.Tensors.Get(2).Name=="talker.text_projection.linear_fc1.bias" &&
+        text.Tensors.Get(3).Name=="talker.text_projection.linear_fc2.weight" &&
+        text.Tensors.Get(4).Name=="talker.text_projection.linear_fc2.bias" &&
+        codec.Tensors.Get(0).Name=="talker.model.codec_embedding.weight";
+}
+fn ValidBudget(b: Layer.VerifiedLayerBudget) -> bool {
+    if (b.MaxHeaderBytes<2 || b.MaxHeaderBytes>1048576 || b.MaxTensors<1 || b.MaxTensors>4096 ||
+        b.MaxWindowBytes<1 || b.MaxWindowBytes>1048576 || b.MaxElements<1 || b.MaxElements>1048576) { return false; }
+    return b.MaxWork>=1 && b.MaxWork<=1073741824 && b.MaxTileWork>=1 && b.MaxTileWork<=16777216 &&
+        b.MaxRawWeightBytes>=1 && b.MaxRawWeightBytes<=1073741824;
+}
+// Reference bridge with explicit scaled widths; not an alternative real
+// Qwen architecture. Exact names/vocabulary extents and file range identity
+// remain required. Files may be distinct caller-trusted stable shards;
+// no whole-model provenance, shared snapshot or hidden file discovery.
+pub fn RunVerifiedQwenNonIclPrefillReference(full: List<int64>,language: string,speaker: List<float64>,textFeatures: int32,middle: int32,hidden: int32,
+    textFile: Input.VerifiedInputFile,codecFile: Input.VerifiedInputFile,maxTextRows: int32,b: Layer.VerifiedLayerBudget) -> QwenPrefillRows {
+    if (textFeatures<1 || textFeatures>65536 || middle<1 || middle>65536 || hidden<1 || hidden>65536 ||
+        (speaker.Len()!=0 && speaker.Len()!=hidden) || !ValidBudget(b)) { return BadRows("InvalidGeometryOrBudget"); }
+    if (!ValidFileNames(textFile,codecFile)) { return BadRows("ProfileTensorName"); }
+    for i in 0..speaker.Len() { if (!Valid(speaker.Get(i))) { return BadRows("SpeakerValue"); } }
+    const plan=PlanQwenNonIclTargetPrefill(full,language,speaker.Len()>0,maxTextRows);
+    if (!plan.Ok) { return BadRows(plan.Code); }
+    if (textFile.Tensors.Get(0).RangeSha256.Len()!=plan.TextIds.Len() ||
+        codecFile.Tensors.Get(0).RangeSha256.Len()!=plan.CodecIds.Len()) { return BadRows("InvalidRangeDigestCount"); }
+    const n=plan.TextIds.Len() as int64;
+    const h=hidden as int64; const f=textFeatures as int64; const m=middle as int64;
+    const textN=n*h; const codecN=plan.CodecIds.Len() as int64*h;
+    const assembly=plan.PrefillRows as int64*h+h;
+    if (textN+codecN+speaker.Len() as int64+assembly>b.MaxElements) { return BadRows("ElementBudget"); }
+    const terms=n*(f*m+m*h);
+    if (terms+codecN+assembly>b.MaxWork) { return BadRows("WorkBudget"); }
+    const textRaw=4*(n*f+f*m+m+m*h+h);
+    if (textRaw+4*codecN>b.MaxRawWeightBytes) { return BadRows("RawWeightBudget"); }
+    const textBudget=new Layer.VerifiedLayerBudget { MaxHeaderBytes:b.MaxHeaderBytes, MaxTensors:b.MaxTensors,
+        MaxWindowBytes:b.MaxWindowBytes, MaxElements:b.MaxElements-speaker.Len() as int64,
+        MaxWork:terms, MaxTileWork:b.MaxTileWork, MaxRawWeightBytes:textRaw };
+    const text=Input.RunVerifiedTextInput(plan.TextIds,151936,textFeatures,middle,hidden,textFile,textBudget);
+    if (!text.Ok) { return BadRows("Text:"+text.Code); }
+    const spec=codecFile.Tensors.Get(0);
+    const codec=WeightRead.GatherVerifiedRows(codecFile.Path,codecFile.Bytes,codecFile.PrefixSha256,spec.Name,3072,hidden,plan.CodecIds,spec.RangeSha256,
+        b.MaxHeaderBytes,b.MaxTensors,b.MaxWindowBytes,4*codecN,b.MaxElements-textN-speaker.Len() as int64);
+    if (!codec.Ok) { return BadRows("Codec:"+codec.Code); }
+    return ComposeQwenNonIclTargetPrefill(full,language,hidden,text.Values,codec.Values,speaker,maxTextRows,b.MaxElements,assembly);
+}
+// Qwen3-TTS-12Hz-0.6B-Base@5d839924 source/config profile: text width
+// 2048, SiLU middle 2048, talker hidden 1024, vocab 151936/3072.
+pub fn RunQwen3TtsBase06VerifiedNonIclPrefill(full: List<int64>,language: string,speaker: List<float64>,
+    textFile: Input.VerifiedInputFile,codecFile: Input.VerifiedInputFile,maxTextRows: int32,b: Layer.VerifiedLayerBudget) -> QwenPrefillRows {
+    return RunVerifiedQwenNonIclPrefillReference(full,language,speaker,2048,2048,1024,textFile,codecFile,maxTextRows,b);
+}

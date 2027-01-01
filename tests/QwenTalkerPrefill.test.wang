@@ -1,0 +1,61 @@
+import "../src/QwenTalkerPrefill.wang" as Prefill;
+fn Full() -> List<int64> {
+    const ids: List<int64> = List.New();
+    ids.Push(151644); ids.Push(77091); ids.Push(198); ids.Push(11); ids.Push(12); ids.Push(151645); ids.Push(198); ids.Push(151644); ids.Push(77091); ids.Push(198);
+    return ids;
+}
+fn Text() -> List<float64> {
+    const values: List<float64> = List.New();
+    for i in 0..8 { values.Push((10*i+1) as float64); values.Push((10*i+2) as float64); }
+    return values;
+}
+fn Codec(count: int32) -> List<float64> {
+    const values: List<float64> = List.New();
+    for i in 0..count { values.Push((100*i+3) as float64); values.Push((100*i+4) as float64); }
+    return values;
+}
+@Test
+fn ExactAutoNonIclPrefillAndTrailing() {
+    const full=Full(); const plan=Prefill.PlanQwenNonIclTargetPrefill(full,"auto",false,8);
+    Assert(plan.Ok); AssertEq(plan.ContentRows,2); AssertEq(plan.PrefillRows,11);
+    const expectText=[151644 as int64,77091,198,11,12,151672,151673,151671];
+    const expectCodec=[2155 as int64,2156,2157,2148,2149];
+    AssertEq(plan.TextIds.Len(),8); AssertEq(plan.CodecIds.Len(),5);
+    for i in 0..8 { AssertEq(plan.TextIds.Get(i),expectText.Get(i)); }
+    for i in 0..5 { AssertEq(plan.CodecIds.Get(i),expectCodec.Get(i)); }
+    const speaker: List<float64> = List.New();
+    const result=Prefill.ComposeQwenNonIclTargetPrefill(full,"auto",2,Text(),Codec(5),speaker,8,50,24);
+    Assert(result.Ok); AssertEq(result.Rows,11); AssertEq(result.Hidden,2); AssertEq(result.Work,24);
+    const want=[1.0,2.0,11.0,12.0,21.0,22.0,74.0,76.0,174.0,176.0,274.0,276.0,354.0,356.0,334.0,336.0,344.0,346.0,364.0,366.0,474.0,476.0];
+    AssertEq(result.Values.Len(),22); for i in 0..22 { AssertEq(result.Values.Get(i),want.Get(i)); }
+    AssertEq(result.TrailingText.Len(),2); AssertEq(result.TrailingText.Get(0),71.0); AssertEq(result.TrailingText.Get(1),72.0);
+}
+@Test
+fn ExplicitLanguageAndSpeakerPlacement() {
+    const full=Full(); full.Set(2,26809);
+    const plan=Prefill.PlanQwenNonIclTargetPrefill(full,"chinese",true,8);
+    Assert(plan.Ok); AssertEq(plan.TextIds.Get(2),26809); AssertEq(plan.PrefillRows,13);
+    const codecIds=[2154 as int64,2156,2055,2157,2148,2149];
+    AssertEq(plan.CodecIds.Len(),6); for i in 0..6 { AssertEq(plan.CodecIds.Get(i),codecIds.Get(i)); }
+    const speaker: List<float64> = List.New(); speaker.Push(900.0); speaker.Push(901.0);
+    const result=Prefill.ComposeQwenNonIclTargetPrefill(full,"chinese",2,Text(),Codec(6),speaker,8,58,28);
+    Assert(result.Ok); AssertEq(result.Rows,13); AssertEq(result.Work,28);
+    const want=[1.0,2.0,11.0,12.0,21.0,22.0,74.0,76.0,174.0,176.0,274.0,276.0,374.0,376.0,971.0,973.0,454.0,456.0,434.0,436.0,444.0,446.0,464.0,466.0,574.0,576.0];
+    AssertEq(result.Values.Len(),26); for i in 0..26 { AssertEq(result.Values.Get(i),want.Get(i)); }
+    AssertEq(result.TrailingText.Get(0),71.0); AssertEq(result.TrailingText.Get(1),72.0);
+    const bad=Prefill.ComposeQwenNonIclTargetPrefill(full,"chinese",2,Text(),Codec(6),speaker,8,57,28);
+    Assert(!bad.Ok); AssertEq(bad.Code,"ElementBudget"); AssertEq(bad.Values.Len(),0); AssertEq(bad.TrailingText.Len(),0);
+}
+@Test
+fn InvalidWrapperBudgetAndLateNumericRefusal() {
+    const full=Full(); const speaker: List<float64> = List.New();
+    const code=Prefill.PlanQwenNonIclTargetPrefill(full,"dialect",false,8); Assert(!code.Ok); AssertEq(code.Code,"Language");
+    const special=Full(); special.Set(3,151644); AssertEq(Prefill.PlanQwenNonIclTargetPrefill(special,"auto",false,8).Code,"BaseTokenId");
+    const wrapper=Full(); wrapper.Set(9,11); AssertEq(Prefill.PlanQwenNonIclTargetPrefill(wrapper,"auto",false,8).Code,"TargetWrapper");
+    AssertEq(Prefill.PlanQwenNonIclTargetPrefill(full,"auto",false,7).Code,"TargetExtent");
+    const tiny=Prefill.ComposeQwenNonIclTargetPrefill(full,"auto",2,Text(),Codec(5),speaker,8,50,23);
+    Assert(!tiny.Ok); AssertEq(tiny.Code,"WorkBudget"); AssertEq(tiny.Values.Len(),0);
+    const c=Codec(5);c.Set(8,1000000000000.0);
+    const late=Prefill.ComposeQwenNonIclTargetPrefill(full,"auto",2,Text(),c,speaker,8,50,24);
+    Assert(!late.Ok); AssertEq(late.Code,"OutputValue"); AssertEq(late.Values.Len(),0); AssertEq(late.TrailingText.Len(),0);
+}

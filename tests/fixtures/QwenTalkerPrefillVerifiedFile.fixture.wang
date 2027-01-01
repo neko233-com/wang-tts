@@ -1,0 +1,62 @@
+import "../../src/QwenTalkerPrefill.wang" as Prefill;
+import "../../src/VerifiedQwenInput.wang" as Input;
+import "../../src/VerifiedGroupedLayer.wang" as Layer;
+fn Full() -> List<int64> {
+    const ids: List<int64> = List.New(); ids.Push(151644); ids.Push(77091); ids.Push(198); ids.Push(11); ids.Push(12); ids.Push(151645); ids.Push(198); ids.Push(151644); ids.Push(77091); ids.Push(198); return ids;
+}
+fn Spec(name: string,digest: string) -> Layer.VerifiedLayerTensor {
+    const hashes: List<string> = List.New(); hashes.Push(digest);
+    return new Layer.VerifiedLayerTensor { Name:name, RangeSha256:hashes };
+}
+fn TextFile() -> Input.VerifiedInputFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    const h: List<string> = List.New();
+    h.Push("8422d77a02e574a4a47d8d2ec417faf762e3256e588d599a2482cc341edc5bf1");
+    h.Push("4542b3d78df1c8f2d485e586b4f501b685cc3b4cde9f8754371c8402bb69e4c2");
+    h.Push("fa335d78b5dda4ba2a1332c9d76f1d134aedd0e8436c9d63c4dd7c0f614e0084");
+    h.Push("8b8f35d5e17eba9299698ffd1fb4e8b33e59eedbd351e0c0d354dfad0e20e57b");
+    h.Push("7775bd0ec55cb939482c32ee56185bda08aa1e4616f1d78cb8859d207b0555e6");
+    h.Push("fa3cc98d8297d0bd5fb10b75dc1a762745b99e52836bc4d90c3d43fe6cf78657");
+    h.Push("4b1f7c07164597c36b7c724fd1437dc30a317dc480bb440217926daa6d877694");
+    h.Push("1e5ff3340d1fa9c2442b72012dbd04ccba18fda0a85d4e60f4335882c4d8bf16");
+    tensors.Push(new Layer.VerifiedLayerTensor { Name:"talker.model.text_embedding.weight", RangeSha256:h });
+    tensors.Push(Spec("talker.text_projection.linear_fc1.weight","314751446dcce24e540f85fef0e101b1a75bfc90b95e9c09283e0c8ad87f234f"));
+    tensors.Push(Spec("talker.text_projection.linear_fc1.bias","df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"));
+    tensors.Push(Spec("talker.text_projection.linear_fc2.weight","314751446dcce24e540f85fef0e101b1a75bfc90b95e9c09283e0c8ad87f234f"));
+    tensors.Push(Spec("talker.text_projection.linear_fc2.bias","a60585c73ddd3cdbe3777dea271f6d4182de5809b77a8bb42d8a9e383ec1472f"));
+    return new Input.VerifiedInputFile { Path:"tests/fixtures/QwenTalkerPrefillSynthetic.safetensors", Bytes:620680, PrefixSha256:"9956a56c312b39d3c557e1c42c991d5c6007b77f9f0dedad8bf43be5e5d8f05c", Tensors:tensors };
+}
+fn CodecFile(bad: bool) -> Input.VerifiedInputFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    const h: List<string> = List.New();
+    h.Push("618be6a237e1bd497ac86f2404308cd2b9aa505224df5dd6aca17e9b3661b78e");
+    h.Push("e420a3bb107d89d6e8d3fb11c0a1d39d5aacc75e88c4793b9a9a92d69a6a815d");
+    h.Push("d3969de7556d75911b5c794197726f46690e757771cba253e40683e9f79646a2");
+    h.Push("4cdccd8301dbfa8a73076d397b1ab132e186ce5e1ed6db687fecfad39176b9c5");
+    var last="615bf26d12806e469e39c3953a8d435d60aaacac49579668da2b9672725f6d50"; if (bad) { last="0000000000000000000000000000000000000000000000000000000000000000"; }
+    h.Push(last);
+    tensors.Push(new Layer.VerifiedLayerTensor { Name:"talker.model.codec_embedding.weight", RangeSha256:h });
+    return new Input.VerifiedInputFile { Path:"tests/fixtures/QwenTalkerPrefillSynthetic.safetensors", Bytes:620680, PrefixSha256:"9956a56c312b39d3c557e1c42c991d5c6007b77f9f0dedad8bf43be5e5d8f05c", Tensors:tensors };
+}
+fn Budget() -> Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:6, MaxWindowBytes:64, MaxElements:4096,
+        MaxWork:98, MaxTileWork:64, MaxRawWeightBytes:152 };
+}
+@Test
+fn VerifiedScaledFileProjectionGatherAndPrefill() {
+    const speaker: List<float64> = List.New();
+    const result=Prefill.RunVerifiedQwenNonIclPrefillReference(Full(),"auto",speaker,2,2,2,TextFile(),CodecFile(false),8,Budget());
+    Assert(result.Ok); AssertEq(result.Rows,11); AssertEq(result.Hidden,2); AssertEq(result.Work,24);
+    const expect=[0.8112296656009272,0.2310585786300049,1.2310585786300048,0.7263617142904655,1.7263617142904655,1.2615941559557646,7.428055160151634,7.950558758162331,17.428055160151633,17.95055875816233,27.428055160151633,27.95055875816233,36.3577223804673,36.89740719237025,35.26159415595576,35.810354549946894,35.810354549946894,36.3577223804673,36.89740719237025,37.42805516015164,47.42805516015164,47.95055875816233];
+    AssertEq(result.Values.Len(),22);
+    for i in 0..22 { Assert(Math.Abs(result.Values.Get(i)-expect.Get(i))<0.00000001); }
+    AssertEq(result.TrailingText.Len(),2);
+    Assert(Math.Abs(result.TrailingText.Get(0)-4.428055160151634)<0.00000001); Assert(Math.Abs(result.TrailingText.Get(1)-3.950558758162331)<0.00000001);
+    const late=Prefill.RunVerifiedQwenNonIclPrefillReference(Full(),"auto",speaker,2,2,2,TextFile(),CodecFile(true),8,Budget());
+    Assert(!late.Ok); AssertEq(late.Code,"Codec:RangeIdentityMismatch:4"); AssertEq(late.Values.Len(),0); AssertEq(late.TrailingText.Len(),0);
+    const b=Budget(); b.MaxWork=97;
+    AssertEq(Prefill.RunVerifiedQwenNonIclPrefillReference(Full(),"auto",speaker,2,2,2,TextFile(),CodecFile(false),8,b).Code,"WorkBudget");
+    b.MaxWork=98; b.MaxRawWeightBytes=151;
+    AssertEq(Prefill.RunVerifiedQwenNonIclPrefillReference(Full(),"auto",speaker,2,2,2,TextFile(),CodecFile(false),8,b).Code,"RawWeightBudget");
+    AssertEq(Prefill.RunQwen3TtsBase06VerifiedNonIclPrefill(Full(),"auto",speaker,TextFile(),CodecFile(false),8,Budget()).Code,"ElementBudget");
+}
