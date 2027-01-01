@@ -16,3 +16,7 @@
 ## 音频客观分析与语义模型结果描述
 
 `WangTts.AnalyzeQ31` 对调用方已获得授权的有界 Q31 PCM 计算帧数、时长、峰值、饱和端点、头尾及最长静音、确定性 Q15 RMS 近似值，不采集音频，也不识别语音内容、情绪或身份。`NewAudioModelResultManifest` 和 `ValidateAudioModelResultManifest` 记录独立本地模型报告的语音转文字、情绪、音频事件或已授权音色风格比较；后者必须匹配调用方明确提供的比较音频摘要。仅检查元数据格式、输入标识和几何一致性，不证明真实摘要、授权、身份或推理正确性。详见 [分析契约](docs/AudioAnalysis.md)。官方 Wang 1.1.0 macOS ARM64 CWANG=0：严格检查 61 函数、3 模块、零诊断；4 个直接合成测试分别通过 VM、WBC、Native。另一个本地公共入口调用样例分别通过 VM/WBC/Native 各 1/1，包入口与样例严格检查通过。未验证远程包安装、其他平台或语义模型。
+
+## CPU 张量基础算子
+
+包入口提供 `GatherEmbeddings`、`Dense`、`RmsNorm`，使用行优先 binary64，严格检查逻辑元素预算、形状及计算工作量、有界有限数值和 NaN，失败不返回部分结果。纯 Wang 标量参考算子，不代表已经支持完整语音模型、GPU、量化、模型推理或语义理解。详见 [张量契约](docs/Tensor.md)。官方 Wang1.1.0 macOS ARM64 CWANG=0：直接源码严格检查通过，VM/WBC/Native 各4/4；另一个本地公共入口样例 VM/WBC/Native 各 1/1，包入口与样例严格所有权检查通过。未验证远程安装或其他平台。

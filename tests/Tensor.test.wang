@@ -1,0 +1,92 @@
+import "../src/Tensor.wang" as Tensor;
+
+fn Vector(a: float64, b: float64) -> List<float64> {
+    const result: List<float64> = List.New();
+    result.Push(a);
+    result.Push(b);
+    return result;
+}
+fn Matrix(a: float64, b: float64, c: float64, d: float64) -> List<float64> {
+    const result: List<float64> = List.New();
+    result.Push(a);
+    result.Push(b);
+    result.Push(c);
+    result.Push(d);
+    return result;
+}
+fn Near(actual: float64, expected: float64) -> bool {
+    return actual-expected < 0.000000001 && expected-actual < 0.000000001;
+}
+@Test
+fn GatherDenseReference() {
+    const table = Matrix(1.0,2.0,-3.0,4.0);
+    const ids: List<int64> = List.New();
+    ids.Push(1);
+    ids.Push(0);
+    const gathered = Tensor.Gather(table,ids,2,2,10);
+    Assert(gathered.Ok);
+    AssertEq(gathered.Rows,2);
+    AssertEq(gathered.Columns,2);
+    Assert(gathered.Values.Get(0)==-3.0);
+    Assert(gathered.Values.Get(3)==2.0);
+    const weights = Matrix(2.0,-1.0,3.0,4.0);
+    const bias = Vector(0.5,-2.0);
+    const linear = Tensor.Dense(gathered.Values,weights,bias,2,2,2,14,8);
+    Assert(linear.Ok);
+    Assert(linear.Values.Get(0)==-9.5);
+    Assert(linear.Values.Get(1)==5.0);
+    Assert(linear.Values.Get(2)==0.5);
+    Assert(linear.Values.Get(3)==9.0);
+    Assert(table.Get(0)==1.0);
+    Assert(weights.Get(0)==2.0);
+}
+@Test
+fn RmsNormToDenseReference() {
+    const input = Matrix(3.0,4.0,0.0,0.0);
+    const scale = Vector(2.0,1.0);
+    const norm = Tensor.RmsNorm(input,scale,2,2,0.5,10);
+    Assert(norm.Ok);
+    Assert(Near(norm.Values.Get(0),1.6641005886756874));
+    Assert(Near(norm.Values.Get(1),1.1094003924504583));
+    Assert(norm.Values.Get(2)==0.0);
+    Assert(norm.Values.Get(3)==0.0);
+    const weights = Vector(1.0,-1.0);
+    const bias: List<float64> = List.New();
+    const dense = Tensor.Dense(norm.Values,weights,bias,2,2,1,8,4);
+    Assert(dense.Ok);
+    Assert(Near(dense.Values.Get(0),0.5547001962252291));
+    Assert(dense.Values.Get(1)==0.0);
+}
+@Test
+fn ExactExtentBudgetsAndTokenRefusal() {
+    const input = Matrix(1.0,2.0,3.0,4.0);
+    const weights = Matrix(1.0,0.0,0.0,1.0);
+    const bias: List<float64> = List.New();
+    AssertEq(Tensor.Dense(input,weights,bias,2,2,2,11,8).Code,"ElementBudget");
+    AssertEq(Tensor.Dense(input,weights,bias,2,2,2,12,7).Code,"WorkBudget");
+    AssertEq(Tensor.Dense(input,weights,bias,1,2,2,12,8).Code,"InvalidExtent");
+    AssertEq(Tensor.Dense(input,weights,bias,4096,4096,4096,1048576,16777216).Code,"ElementBudget");
+    const ids: List<int64> = List.New();
+    ids.Push(2);
+    const gather = Tensor.Gather(input,ids,2,2,7);
+    AssertEq(gather.Code,"InvalidToken");
+    AssertEq(gather.Values.Len(),0);
+    AssertEq(Tensor.RmsNorm(input,weights,2,2,0.5,10).Code,"InvalidExtent");
+    AssertEq(Tensor.RmsNorm(input,Vector(1.0,1.0),2,2,0.0,10).Code,"InvalidGeometryOrBudget");
+}
+@Test
+fn NumericDomainAndLateOutputFailure() {
+    const input = Vector(1000000000000.0,1000000000000.0);
+    const weights = Matrix(1.0,-1.0,1.0,1.0);
+    const bias: List<float64> = List.New();
+    const failed = Tensor.Dense(input,weights,bias,1,2,2,8,4);
+    AssertEq(failed.Code,"OutputValue");
+    AssertEq(failed.Values.Len(),0);
+    const bad = Vector(1000000000001.0,0.0);
+    AssertEq(Tensor.Dense(bad,weights,bias,1,2,2,8,4).Code,"InvalidValue");
+    const nan = Vector(Math.Sqrt(-1.0),0.0);
+    AssertEq(Tensor.Dense(nan,weights,bias,1,2,2,8,4).Code,"InvalidValue");
+    const ids: List<int64> = List.New();
+    ids.Push(0);
+    AssertEq(Tensor.Gather(nan,ids,1,2,5).Code,"InvalidValue");
+}

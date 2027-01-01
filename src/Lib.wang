@@ -1,6 +1,7 @@
 import Utf8;
 import "./SafeTensor.wang" as SafeTensor;
 import "./AudioAnalysis.wang" as AudioAnalysis;
+import "./Tensor.wang" as Tensor;
 
 pub class VoiceProfile {
     Id: string;
@@ -117,4 +118,15 @@ pub fn ValidateAudioModelResultManifest(report: AudioAnalysis.AudioModelResultMa
     expectedSampleRate: int32, expectedChannels: int32) -> string {
     return AudioAnalysis.ValidateAudioModelResultManifest(report, expectedPcmSha256, expectedComparisonPcmSha256,
         expectedFrames, expectedSampleRate, expectedChannels);
+}
+
+// CPU reference tensor kernels. No model or provider execution.
+pub fn GatherEmbeddings(table: List<float64>, tokenIds: List<int64>, vocabularySize: int32, features: int32, maxElements: int64) -> Tensor.TensorResult {
+    return Tensor.Gather(table,tokenIds,vocabularySize,features,maxElements);
+}
+pub fn Dense(input: List<float64>, weights: List<float64>, bias: List<float64>, rows: int32, inputFeatures: int32, outputFeatures: int32, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    return Tensor.Dense(input,weights,bias,rows,inputFeatures,outputFeatures,maxElements,maxMultiplyAdds);
+}
+pub fn RmsNorm(input: List<float64>, scale: List<float64>, rows: int32, features: int32, epsilon: float64, maxElements: int64) -> Tensor.TensorResult {
+    return Tensor.RmsNorm(input,scale,rows,features,epsilon,maxElements);
 }

@@ -1,0 +1,119 @@
+// Small CPU reference tensor kernels for future local model inference.
+// Explicit row-major binary64 lists; no device, network, file, or model IO.
+pub class TensorResult {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Columns: int32;
+    Values: List<float64>;
+}
+fn Failure(code: string) -> TensorResult {
+    return new TensorResult { Ok: false, Code: code, Rows: 0, Columns: 0, Values: List.New() };
+}
+fn ValidBudget(maxElements: int64) -> bool {
+    return maxElements >= 1 && maxElements <= 1048576;
+}
+fn ValidValue(value: float64) -> bool {
+    // Wang ordered NaN comparisons trap; check unordered equality first.
+    // Both bounds then hold for finite values in this reference profile.
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn ValidValues(values: List<float64>) -> bool {
+    var index: int32 = 0;
+    while (index < values.Len()) {
+        if (!ValidValue(values.Get(index))) { return false; }
+        index += 1;
+    }
+    return true;
+}
+// Gather ordered embedding rows. Unselected table values are not read.
+pub fn Gather(table: List<float64>, tokenIds: List<int64>, vocabularySize: int32, features: int32, maxElements: int64) -> TensorResult {
+    if (!ValidBudget(maxElements) || vocabularySize < 1 || vocabularySize > 1048576 || features < 1 || features > 4096 || tokenIds.Len() < 1 || tokenIds.Len() > 4096) { return Failure("InvalidGeometryOrBudget"); }
+    const rows = tokenIds.Len();
+    const tableElements = vocabularySize as int64 * features as int64;
+    const outputElements = rows as int64 * features as int64;
+    if (tableElements + outputElements + rows as int64 > maxElements) { return Failure("ElementBudget"); }
+    if (tableElements != table.Len() as int64) { return Failure("InvalidExtent"); }
+    var row: int32 = 0;
+    while (row < rows) {
+        const token = tokenIds.Get(row);
+        if (token < 0 || token >= vocabularySize as int64) { return Failure("InvalidToken"); }
+        row += 1;
+    }
+    const output: List<float64> = List.New();
+    row = 0;
+    while (row < rows) {
+        const start = (tokenIds.Get(row) * features as int64) as int32;
+        var column: int32 = 0;
+        while (column < features) {
+            const value = table.Get(start+column);
+            if (!ValidValue(value)) { return Failure("InvalidValue"); }
+            output.Push(value);
+            column += 1;
+        }
+        row += 1;
+    }
+    return new TensorResult { Ok: true, Code: "", Rows: rows, Columns: features, Values: output };
+}
+// Linear layer with row-major X[rows,inputFeatures], W[outputFeatures,inputFeatures].
+// Bias is length outputFeatures, or empty. Fixed row/output/input accumulation order.
+pub fn Dense(input: List<float64>, weights: List<float64>, bias: List<float64>, rows: int32, inputFeatures: int32, outputFeatures: int32, maxElements: int64, maxMultiplyAdds: int64) -> TensorResult {
+    if (!ValidBudget(maxElements) || maxMultiplyAdds < 1 || maxMultiplyAdds > 16777216 || rows < 1 || rows > 4096 || inputFeatures < 1 || inputFeatures > 4096 || outputFeatures < 1 || outputFeatures > 4096) { return Failure("InvalidGeometryOrBudget"); }
+    const inputElements = rows as int64 * inputFeatures as int64;
+    const weightElements = outputFeatures as int64 * inputFeatures as int64;
+    const outputElements = rows as int64 * outputFeatures as int64;
+    if (inputElements + weightElements + outputElements + bias.Len() as int64 > maxElements) { return Failure("ElementBudget"); }
+    if (outputElements * inputFeatures as int64 > maxMultiplyAdds) { return Failure("WorkBudget"); }
+    if (input.Len() as int64 != inputElements || weights.Len() as int64 != weightElements || (bias.Len() != 0 && bias.Len() != outputFeatures)) { return Failure("InvalidExtent"); }
+    if (!ValidValues(input) || !ValidValues(weights) || !ValidValues(bias)) { return Failure("InvalidValue"); }
+    const output: List<float64> = List.New();
+    var row: int32 = 0;
+    while (row < rows) {
+        var column: int32 = 0;
+        while (column < outputFeatures) {
+            var sum = 0.0;
+            if (bias.Len() > 0) { sum = bias.Get(column); }
+            var feature: int32 = 0;
+            while (feature < inputFeatures) {
+                sum += input.Get(row*inputFeatures+feature) * weights.Get(column*inputFeatures+feature);
+                feature += 1;
+            }
+            if (!ValidValue(sum)) { return Failure("OutputValue"); }
+            output.Push(sum);
+            column += 1;
+        }
+        row += 1;
+    }
+    return new TensorResult { Ok: true, Code: "", Rows: rows, Columns: outputFeatures, Values: output };
+}
+// Row-wise RMS normalization and per-feature scale; epsilon inside sqrt.
+pub fn RmsNorm(input: List<float64>, scale: List<float64>, rows: int32, features: int32, epsilon: float64, maxElements: int64) -> TensorResult {
+    if (!ValidBudget(maxElements) || rows < 1 || rows > 4096 || features < 1 || features > 4096 || !ValidValue(epsilon) || !(epsilon >= 0.000000000001 && epsilon <= 1.0)) { return Failure("InvalidGeometryOrBudget"); }
+    const elements = rows as int64 * features as int64;
+    if (elements * 2 + features as int64 > maxElements) { return Failure("ElementBudget"); }
+    if (input.Len() as int64 != elements || scale.Len() != features) { return Failure("InvalidExtent"); }
+    if (!ValidValues(input) || !ValidValues(scale)) { return Failure("InvalidValue"); }
+    const output: List<float64> = List.New();
+    var row: int32 = 0;
+    while (row < rows) {
+        var squares = 0.0;
+        var feature: int32 = 0;
+        while (feature < features) {
+            const value = input.Get(row*features+feature);
+            squares += value*value;
+            feature += 1;
+        }
+        const root = Math.Sqrt(squares / (features as float64) + epsilon);
+        if (!(root > 0.0)) { return Failure("InvalidNorm"); }
+        feature = 0;
+        while (feature < features) {
+            const value = (input.Get(row*features+feature) / root) * scale.Get(feature);
+            if (!ValidValue(value)) { return Failure("OutputValue"); }
+            output.Push(value);
+            feature += 1;
+        }
+        row += 1;
+    }
+    return new TensorResult { Ok: true, Code: "", Rows: rows, Columns: features, Values: output };
+}

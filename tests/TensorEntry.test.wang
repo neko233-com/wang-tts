@@ -1,0 +1,32 @@
+import "../src/Lib.wang" as WangTts;
+
+@Test
+fn TensorPackageEntry() {
+    const table: List<float64> = List.New();
+    table.Push(1.0);
+    table.Push(2.0);
+    table.Push(3.0);
+    table.Push(4.0);
+    const ids: List<int64> = List.New();
+    ids.Push(1);
+    const gather = WangTts.GatherEmbeddings(table,ids,2,2,7);
+    Assert(gather.Ok);
+    AssertEq(gather.Rows,1);
+    AssertEq(gather.Columns,2);
+    const scale: List<float64> = List.New();
+    scale.Push(2.0);
+    scale.Push(1.0);
+    const norm = WangTts.RmsNorm(gather.Values,scale,1,2,0.5,6);
+    Assert(norm.Ok);
+    const weights: List<float64> = List.New();
+    weights.Push(1.0);
+    weights.Push(-1.0);
+    const bias: List<float64> = List.New();
+    const dense = WangTts.Dense(norm.Values,weights,bias,1,2,1,5,2);
+    Assert(dense.Ok);
+    AssertEq(dense.Rows,1);
+    AssertEq(dense.Columns,1);
+    const value = dense.Values.Get(0);
+    Assert(value > 0.554700195 && value < 0.554700197);
+    AssertEq(WangTts.Dense(norm.Values,weights,bias,1,2,1,5,1).Code,"WorkBudget");
+}
