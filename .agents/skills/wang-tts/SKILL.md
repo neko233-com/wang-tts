@@ -75,6 +75,8 @@ Use `GatherVerifiedRows` and `ReadVerifiedVector` for bounded explicit held loca
 
 Use `RunVerifiedGroupedLayer` for explicit generic reference layer or `RunQwen3TtsVerifiedLayer` for fixed source-derived role/name geometry only, with stable local file, independent raw prefix/per-range expected hashes and explicit phases/cache. No implicit full matrix, strict grouped activation/raw/work budgets and complete output/cache only. Do not equate synthetic layer/6144 activation evidence with real Qwen model or voice. See docs/VerifiedGroupedLayer.md.
 
+Use `RunVerifiedGroupedStack` for ordered explicit local reference layers with per-layer K/V and verified final norm/head, or `RunQwen3TtsVerifiedStack` for fixed source-derived role/name/head admission only. Preserve common stable file/digest authority, explicit hidden states/phases and whole-stack budgets; failure returns no newly computed cache/logits. Synthetic stack evidence is not real checkpoint/voice. See docs/VerifiedGroupedStack.md.
+
 For future real local Qwen-style author-once character conditioning and independent quality acceptance, read PLAN's original Mandarin fixture/variant-capability/invalidation/weight-license section. Do not treat reusable reference metadata as actual voice synthesis or consent, and never let the generator grade its own correctness.
 
 ## Agent CLI planning workflow

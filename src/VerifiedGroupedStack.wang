@@ -1,0 +1,221 @@
+// Ordered verified on-disk grouped layer stack through final norm/head logits.
+// Explicit caller local file and trusted selected range hashes only.
+import "./Tensor.wang" as Tensor;
+import "./GroupedTransformerBlock.wang" as Block;
+import "./VerifiedGroupedLayer.wang" as Layer;
+import "./VerifiedTensorFile.wang" as WeightRead;
+import "./VerifiedProjectionFile.wang" as Projection;
+
+pub class VerifiedStackCache {
+    Keys: List<float64>;
+    Values: List<float64>;
+}
+pub class VerifiedStackFile {
+    Layers: List<Layer.VerifiedLayerFile>;
+    FinalNorm: Layer.VerifiedLayerTensor;
+    Head: Layer.VerifiedLayerTensor;
+}
+pub class VerifiedStackBudget {
+    LayerBudget: Layer.VerifiedLayerBudget;
+    MaxRetainedElements: int64;
+    MaxTotalWork: int64;
+    MaxTotalRawBytes: int64;
+}
+pub class VerifiedStackResult {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Hidden: int32;
+    Vocabulary: int32;
+    CacheRows: int32;
+    Normalized: List<float64>;
+    Logits: List<float64>;
+    Caches: List<VerifiedStackCache>;
+}
+class LayerSequence {
+    Ok: bool;
+    Code: string;
+    HiddenValues: List<float64>;
+    Caches: List<VerifiedStackCache>;
+}
+class HeadSequence {
+    Ok: bool;
+    Code: string;
+    Normalized: List<float64>;
+    Logits: List<float64>;
+}
+fn Failure(code: string) -> VerifiedStackResult {
+    return new VerifiedStackResult { Ok:false, Code:code, Rows:0, Hidden:0, Vocabulary:0, CacheRows:0,
+        Normalized:List.New(), Logits:List.New(), Caches:List.New() };
+}
+fn SequenceFailure(code: string) -> LayerSequence {
+    return new LayerSequence { Ok:false, Code:code, HiddenValues:List.New(), Caches:List.New() };
+}
+fn HeadFailure(code: string) -> HeadSequence {
+    return new HeadSequence { Ok:false, Code:code, Normalized:List.New(), Logits:List.New() };
+}
+fn ValidDigest(value: string) -> bool {
+    if (value.Len()!=64) { return false; }
+    const data=value.AsBytes();
+    if (data.Len()!=64) { return false; }
+    for i in 0..64 {
+        const c=data[i];
+        if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }
+    }
+    return true;
+}
+fn ValidSpec(t: Layer.VerifiedLayerTensor,vector: bool) -> bool {
+    if (t.Name.Len()<1 || t.Name.Len()>4096 || t.RangeSha256.Len()<1 || t.RangeSha256.Len()>65536 ||
+        (vector && t.RangeSha256.Len()!=1)) { return false; }
+    for i in 0..t.RangeSha256.Len() { if (!ValidDigest(t.RangeSha256.Get(i))) { return false; } }
+    return true;
+}
+fn ValidGeometry(rows: int32,pastRows: int32,g: Block.GroupedBlockGeometry,vocabulary: int32) -> bool {
+    if (rows<1 || rows>4096 || pastRows<0 || pastRows>65535 || pastRows+rows>65536 ||
+        g.Hidden<1 || g.Hidden>4096 || g.QueryHeads<1 || g.QueryHeads>128 ||
+        g.KeyValueHeads<1 || g.KeyValueHeads>g.QueryHeads || g.QueryHeads%g.KeyValueHeads!=0) { return false; }
+    if (g.HeadFeatures<2 || g.HeadFeatures>4096 || g.QueryHeads*g.HeadFeatures>4096 ||
+        g.FeedForward<1 || g.FeedForward>65536 || g.RotaryFeatures<2 || g.RotaryFeatures>g.HeadFeatures ||
+        g.RotaryFeatures%2!=0 || (g.RotaryLayout!="Interleaved" && g.RotaryLayout!="SplitHalf") ||
+        g.Epsilon!=g.Epsilon || !(g.Epsilon>=0.000000000001 && g.Epsilon<=1.0) ||
+        vocabulary<1 || vocabulary>65536) { return false; }
+    return true;
+}
+fn ValidBudget(b: VerifiedStackBudget) -> bool {
+    const l=b.LayerBudget;
+    if (b.MaxRetainedElements<1 || b.MaxRetainedElements>16777216 || b.MaxTotalWork<1 || b.MaxTotalWork>68719476736 ||
+        b.MaxTotalRawBytes<1 || b.MaxTotalRawBytes>68719476736 || l.MaxElements<1 || l.MaxElements>1048576 ||
+        l.MaxWork<1 || l.MaxWork>1073741824 || l.MaxTileWork<1 || l.MaxTileWork>16777216) { return false; }
+    if (l.MaxRawWeightBytes<1 || l.MaxRawWeightBytes>1073741824 || l.MaxHeaderBytes<2 || l.MaxHeaderBytes>1048576 ||
+        l.MaxTensors<1 || l.MaxTensors>4096 || l.MaxWindowBytes<1 || l.MaxWindowBytes>1048576) { return false; }
+    return true;
+}
+fn ValidateManifest(file: VerifiedStackFile) -> string {
+    if (file.Layers.Len()<1 || file.Layers.Len()>32 || !ValidSpec(file.FinalNorm,true) || !ValidSpec(file.Head,false) ||
+        file.FinalNorm.Name==file.Head.Name) { return "InvalidStackManifest"; }
+    const first=file.Layers.Get(0);
+    if (first.Bytes<10 || !ValidDigest(first.PrefixSha256)) { return "InvalidStackManifest"; }
+    var digestCount=file.FinalNorm.RangeSha256.Len() as int64+file.Head.RangeSha256.Len() as int64;
+    for i in 0..file.Layers.Len() {
+        const layer=file.Layers.Get(i);
+        if (layer.Path!=first.Path || layer.Bytes!=first.Bytes || layer.PrefixSha256!=first.PrefixSha256 ||
+            layer.Tensors.Len()!=11) { return "StackFileMismatch:"+ToString(i); }
+        for j in 0..11 {
+            const t=layer.Tensors.Get(j);
+            if (!ValidSpec(t,j==0 || j==4 || j==5 || j==7)) { return "InvalidLayerSpec:"+ToString(i)+":"+ToString(j); }
+            for k in 0..j { if (t.Name==layer.Tensors.Get(k).Name) { return "DuplicateLayerTensor:"+ToString(i); } }
+            digestCount+=t.RangeSha256.Len() as int64;
+            if (digestCount>65536) { return "DigestBudget"; }
+        }
+    }
+    return "";
+}
+
+fn ValidateTotals(input: List<float64>,file: VerifiedStackFile,prior: List<VerifiedStackCache>,
+    pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,g: Block.GroupedBlockGeometry,vocabulary: int32,b: VerifiedStackBudget) -> string {
+    const depth=file.Layers.Len() as int64; const n=rows as int64; const p=pastRows as int64; const c=n+p;
+    const h=g.Hidden as int64; const d=g.HeadFeatures as int64; const q=g.QueryHeads as int64*d; const k=g.KeyValueHeads as int64*d;
+    const f=g.FeedForward as int64; const v=vocabulary as int64; const phases=n*(g.RotaryFeatures as int64/2);
+    if (input.Len() as int64!=n*h || cosine.Len() as int64!=phases || sine.Len() as int64!=phases ||
+        prior.Len() as int64!=depth) { return "InvalidInputExtent"; }
+    for i in 0..prior.Len() {
+        if (prior.Get(i).Keys.Len() as int64!=p*k || prior.Get(i).Values.Len() as int64!=p*k) { return "InvalidCacheExtent:"+ToString(i); }
+    }
+    // Reserve all caller and returned per-layer KV, all layer hidden outputs,
+    // caller/final hidden and logits, explicit phases and one active operator.
+    const retained=b.LayerBudget.MaxElements+depth*(2*p*k+2*c*k+n*h)+4*n*h+2*n*v+2*phases;
+    if (retained>b.MaxRetainedElements) { return "StackElementBudget"; }
+    const pairs=n*p+n*(n+1)/2;
+    const attention=pairs*(g.QueryHeads as int64)*2*d;
+    const layerWork=n*(2*h*q+2*h*k+3*h*f)+attention;
+    const headWork=n*h*v;
+    if (layerWork>b.LayerBudget.MaxWork || headWork>b.LayerBudget.MaxWork || attention>b.LayerBudget.MaxTileWork ||
+        depth*layerWork+headWork>b.MaxTotalWork) { return "StackWorkBudget"; }
+    const layerRaw=4*(2*h+2*h*q+2*h*k+2*d+3*h*f);
+    const totalRaw=depth*layerRaw+4*(h+h*v);
+    if (layerRaw>b.LayerBudget.MaxRawWeightBytes || totalRaw>b.MaxTotalRawBytes) { return "StackRawWeightBudget"; }
+    return "";
+}
+fn RunLayers(input: List<float64>,file: VerifiedStackFile,prior: List<VerifiedStackCache>,pastRows: int32,
+    cosine: List<float64>,sine: List<float64>,rows: int32,g: Block.GroupedBlockGeometry,b: VerifiedStackBudget) -> LayerSequence {
+    var current: List<float64> = List.New();
+    for i in 0..input.Len() { current.Push(input.Get(i)); }
+    const caches: List<VerifiedStackCache> = List.New();
+    for i in 0..file.Layers.Len() {
+        const old=prior.Get(i);
+        const result=Layer.RunVerifiedGroupedLayer(current,file.Layers.Get(i),old.Keys,old.Values,pastRows,cosine,sine,rows,g,b.LayerBudget);
+        if (!result.Ok) { return SequenceFailure("Layer:"+ToString(i)+":"+result.Code); }
+        current=result.Output;
+        caches.Push(new VerifiedStackCache { Keys:result.KeyCache, Values:result.ValueCache });
+    }
+    return new LayerSequence { Ok:true, Code:"", HiddenValues:current, Caches:caches };
+}
+fn FinishStack(sequence: LayerSequence,file: VerifiedStackFile,rows: int32,g: Block.GroupedBlockGeometry,
+    vocabulary: int32,b: VerifiedStackBudget) -> HeadSequence {
+    const first=file.Layers.Get(0); const l=b.LayerBudget;
+    const scale=WeightRead.ReadVerifiedVector(first.Path,first.Bytes,first.PrefixSha256,file.FinalNorm.Name,g.Hidden,file.FinalNorm.RangeSha256.Get(0),
+        l.MaxHeaderBytes,l.MaxTensors,l.MaxWindowBytes,l.MaxWindowBytes,l.MaxElements);
+    if (!scale.Ok) { return HeadFailure("FinalNormWeight:"+scale.Code); }
+    const normalized=Tensor.RmsNorm(sequence.HiddenValues,scale.Values,rows,g.Hidden,g.Epsilon,l.MaxElements);
+    if (!normalized.Ok) { return HeadFailure("FinalNorm:"+normalized.Code); }
+    const logits=Projection.ProjectVerifiedFile(first.Path,first.Bytes,first.PrefixSha256,file.Head.Name,normalized.Values,rows,g.Hidden,vocabulary,
+        file.Head.RangeSha256,l.MaxHeaderBytes,l.MaxTensors,l.MaxWindowBytes,l.MaxElements,l.MaxWork,l.MaxTileWork);
+    if (!logits.Ok) { return HeadFailure("Head:"+logits.Code); }
+    return new HeadSequence { Ok:true, Code:"", Normalized:normalized.Values, Logits:logits.Values };
+}
+// Generic explicit shape driver. Whole result committed only after all layers,
+// final norm and head; no partial output/cache escapes on later refusal.
+pub fn RunVerifiedGroupedStack(input: List<float64>,file: VerifiedStackFile,prior: List<VerifiedStackCache>,
+    pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,g: Block.GroupedBlockGeometry,vocabulary: int32,b: VerifiedStackBudget) -> VerifiedStackResult {
+    if (!ValidGeometry(rows,pastRows,g,vocabulary) || !ValidBudget(b)) { return Failure("InvalidGeometryOrBudget"); }
+    const manifest=ValidateManifest(file);
+    if (manifest!="") { return Failure(manifest); }
+    const totals=ValidateTotals(input,file,prior,pastRows,cosine,sine,rows,g,vocabulary,b);
+    if (totals!="") { return Failure(totals); }
+    const sequence=RunLayers(input,file,prior,pastRows,cosine,sine,rows,g,b);
+    if (!sequence.Ok) { return Failure(sequence.Code); }
+    const head=FinishStack(sequence,file,rows,g,vocabulary,b);
+    if (!head.Ok) { return Failure(head.Code); }
+    return new VerifiedStackResult { Ok:true, Code:"", Rows:rows, Hidden:g.Hidden, Vocabulary:vocabulary, CacheRows:pastRows+rows,
+        Normalized:head.Normalized, Logits:head.Logits, Caches:sequence.Caches };
+}
+fn Suffixes() -> List<string> {
+    const s: List<string> = List.New();
+    s.Push("input_layernorm.weight"); s.Push("self_attn.q_proj.weight"); s.Push("self_attn.k_proj.weight");
+    s.Push("self_attn.v_proj.weight"); s.Push("self_attn.q_norm.weight"); s.Push("self_attn.k_norm.weight");
+    s.Push("self_attn.o_proj.weight"); s.Push("post_attention_layernorm.weight");
+    s.Push("mlp.gate_proj.weight"); s.Push("mlp.up_proj.weight"); s.Push("mlp.down_proj.weight");
+    return s;
+}
+fn ValidateQwenNames(file: VerifiedStackFile,root: string,depth: int32,finalNorm: string,head: string) -> string {
+    if (file.Layers.Len()!=depth) { return "ProfileLayerCount"; }
+    if (file.FinalNorm.Name!=finalNorm || file.Head.Name!=head) { return "ProfileFinalTensorName"; }
+    const s=Suffixes();
+    for i in 0..depth {
+        const layer=file.Layers.Get(i);
+        if (layer.Tensors.Len()!=11) { return "ProfileLayerTensorCount:"+ToString(i); }
+        const base=root+ToString(i)+".";
+        for j in 0..11 { if (layer.Tensors.Get(j).Name!=base+s.Get(j)) { return "ProfileLayerTensorName:"+ToString(i)+":"+ToString(j); } }
+    }
+    return "";
+}
+// Fixed source-derived 12Hz 1.7B Base Talker backbone/head or Predictor
+// backbone with explicit code group head. Caller already supplies correct
+// hidden states/phases; no tokenization, sampler or actual codec/audio claim.
+pub fn RunQwen3TtsVerifiedStack(role: string,headGroup: int32,input: List<float64>,file: VerifiedStackFile,
+    prior: List<VerifiedStackCache>,pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,b: VerifiedStackBudget) -> VerifiedStackResult {
+    var root=""; var finalNorm=""; var head=""; var depth=28; var hidden=2048; var feed=6144; var vocabulary=3072; var maxPosition=32768;
+    if (role=="Talker" && headGroup==-1) {
+        root="talker.model.layers."; finalNorm="talker.model.norm.weight"; head="talker.codec_head.weight";
+    } else if (role=="CodePredictor" && headGroup>=0 && headGroup<15) {
+        root="talker.code_predictor.model.layers."; finalNorm="talker.code_predictor.model.norm.weight";
+        head="talker.code_predictor.lm_head."+ToString(headGroup)+".weight";
+        depth=5; hidden=1024; feed=3072; vocabulary=2048; maxPosition=65536;
+    } else { return Failure("InvalidRoleOrHeadGroup"); }
+    if (rows<1 || rows>maxPosition || pastRows<0 || pastRows>maxPosition-rows) { return Failure("InvalidProfileExtent"); }
+    const names=ValidateQwenNames(file,root,depth,finalNorm,head);
+    if (names!="") { return Failure(names); }
+    const g=new Block.GroupedBlockGeometry { Hidden:hidden, QueryHeads:16, KeyValueHeads:8, HeadFeatures:128,
+        FeedForward:feed, RotaryFeatures:128, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+    return RunVerifiedGroupedStack(input,file,prior,pastRows,cosine,sine,rows,g,vocabulary,b);
+}

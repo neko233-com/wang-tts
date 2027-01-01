@@ -21,6 +21,7 @@ import "./ProjectionStream.wang" as ProjectionStream;
 import "./VerifiedProjectionFile.wang" as VerifiedProjectionFile;
 import "./VerifiedTensorFile.wang" as VerifiedTensorFile;
 import "./VerifiedGroupedLayer.wang" as VerifiedGroupedLayer;
+import "./VerifiedGroupedStack.wang" as VerifiedGroupedStack;
 
 pub class VoiceProfile {
     Id: string;
@@ -278,4 +279,12 @@ pub fn RunVerifiedGroupedLayer(input: List<float64>, file: VerifiedGroupedLayer.
 }
 pub fn RunQwen3TtsVerifiedLayer(role: string, index: int32, input: List<float64>, file: VerifiedGroupedLayer.VerifiedLayerFile, priorKeys: List<float64>, priorValues: List<float64>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedGroupedLayer.VerifiedLayerResult {
     return VerifiedGroupedLayer.RunQwen3TtsVerifiedLayer(role,index,input,file,priorKeys,priorValues,pastRows,cosine,sine,rows,budget);
+}
+
+// Execute an ordered verified on-disk grouped reference stack and logits.
+pub fn RunVerifiedGroupedStack(input: List<float64>, file: VerifiedGroupedStack.VerifiedStackFile, prior: List<VerifiedGroupedStack.VerifiedStackCache>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, geometry: GroupedTransformerBlock.GroupedBlockGeometry, vocabulary: int32, budget: VerifiedGroupedStack.VerifiedStackBudget) -> VerifiedGroupedStack.VerifiedStackResult {
+    return VerifiedGroupedStack.RunVerifiedGroupedStack(input,file,prior,pastRows,cosine,sine,rows,geometry,vocabulary,budget);
+}
+pub fn RunQwen3TtsVerifiedStack(role: string, headGroup: int32, input: List<float64>, file: VerifiedGroupedStack.VerifiedStackFile, prior: List<VerifiedGroupedStack.VerifiedStackCache>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, budget: VerifiedGroupedStack.VerifiedStackBudget) -> VerifiedGroupedStack.VerifiedStackResult {
+    return VerifiedGroupedStack.RunQwen3TtsVerifiedStack(role,headGroup,input,file,prior,pastRows,cosine,sine,rows,budget);
 }
