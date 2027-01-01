@@ -1,0 +1,5 @@
+// Compiler-negative fixture: importing a sealed table must not grant construction.
+import "../../src/QwenRegexSplit.wang" as Split;
+pub fn Forge() -> Split.RegexClassTable {
+    return new Split.RegexClassTable {};
+}

@@ -1,0 +1,64 @@
+import "../src/QwenRegexSplit.wang" as Split;
+import FileSystem;
+import Utf8;
+fn Cp(point: int32) -> string { return Utf8.encode(point).AsString(); }
+fn Load() -> Split.RegexClassTable {
+    const input=FileSystem.read_byte_buf_limited("data/QwenOnig16RegexClasses.tsv",40212);
+    Assert(input.ok);
+    return Split.LoadQwenRegexClasses(input.data,40212);
+}
+fn Check(table: Split.RegexClassTable,input: string,expected: [string],work: int64) {
+    const result=Split.SplitQwenNormalizedText(table,input,256,256,256,work);
+    Assert(result.Ok);AssertEq(result.Work,work);AssertEq(result.Pieces.Len(),expected.Len());AssertEq(result.ByteOffsets.Len(),expected.Len()+1);
+    var pos=0;
+    for i in 0..expected.Len() {
+        AssertEq(result.ByteOffsets.Get(i),pos);
+        AssertEq(result.Pieces.Get(i),expected[i]);
+        pos+=expected[i].AsBytes().Len();
+    }
+    AssertEq(result.ByteOffsets.Get(expected.Len()),pos);
+    AssertEq(pos,input.AsBytes().Len());
+}
+@Test
+fn QwenRegexSelectedOrderedPieces() {
+    const table=Load();Assert(Split.QwenRegexTableOk(table));AssertEq(Split.QwenRegexTableRangeCount(table),2363);
+    Check(table,"门牌是１２号。",["门牌是","１","２","号","。"],2891);
+    Check(table,"次は二階です。",["次は二階です","。"],2843);
+    Check(table,"Café don't 12\r\n",["Café"," don","'t"," ","1","2","\r\n"],3499);
+    Check(table,"fooBARBaz NASA HTTPServer",["foo","BARBaz"," NASA"," HTTPServer"],4027);
+    Check(table,"a  b \r\n  c\t",["a"," "," b"," \r\n"," "," c","\t"],3179);
+    Check(table,"!//\r\nx  ?/",["!//\r\n","x"," "," ?/"],3067);
+    Check(table,"👩‍🚀✨  Á",["👩‍🚀✨"," "," Á"],2923);
+    Check(table,"A B　中",["A"," B","　中"],2731);
+    Check(table,"甲́B",["甲́","B"],2587);
+    Check(table,"  ",["  "],2507);
+    Check(table,"\r\n ",["\r\n"," "],2587);
+    Check(table,"a​b",["a","​b"],2587);
+    Check(table,"A՘B",["A","՘B"],2587);
+    Check(table,"AᲉb",["AᲉb"],2571);
+    Check(table,"a"+Cp(133)+Cp(133)+"b",["a",Cp(133),Cp(133)+"b"],2667);
+    Check(table,"a"+Cp(65279)+Cp(65279)+"b",["a",Cp(65279)+Cp(65279),"b"],2667);
+    Check(table,"",[],2363);
+}
+@Test
+fn QwenRegexPinnedDataAndBudgets() {
+    const input=FileSystem.read_byte_buf_limited("data/QwenOnig16RegexClasses.tsv",40212);
+    Assert(input.ok);
+    const alternate=input.data.AsString().Replace("\n","\r\n").AsBytes();
+    const table=Split.LoadQwenRegexClasses(alternate,42576);
+    Assert(Split.QwenRegexTableOk(table));AssertEq(Split.QwenRegexTableRawSha256(table),"b6e8f13e39ce6ad46d2faa0fdac414b0e6d169d5c144d008467fbedce4e87b0d");
+    Check(table,"12",["1","2"],2523);
+    const low=Split.SplitQwenNormalizedText(table,"12",10,2,2,2522);
+    Assert(!low.Ok);AssertEq(low.Code,"WorkBudget");AssertEq(low.Pieces.Len(),0);AssertEq(low.ByteOffsets.Len(),0);
+    const piece=Split.SplitQwenNormalizedText(table,"12",10,2,1,2523);
+    Assert(!piece.Ok);AssertEq(piece.Code,"PieceBudget");
+    const scalar=Split.SplitQwenNormalizedText(table,"ABC",10,2,3,3000);
+    Assert(!scalar.Ok);AssertEq(scalar.Code,"ScalarBudget");
+    const bad=Split.LoadQwenRegexClasses(input.data,40211);
+    Assert(!Split.QwenRegexTableOk(bad));AssertEq(Split.QwenRegexTableCode(bad),"TableBudgetOrExtent");
+    const altered=input.data.Slice(0,input.data.Len());altered[0]=88;
+    const wrong=Split.LoadQwenRegexClasses(altered,40212);
+    Assert(!Split.QwenRegexTableOk(wrong));AssertEq(Split.QwenRegexTableCode(wrong),"TableDigest");AssertEq(Split.QwenRegexTableRangeCount(wrong),0);
+    const sealed=Split.SplitQwenNormalizedText(wrong,"a",8,8,8,3000);
+    Assert(!sealed.Ok);AssertEq(sealed.Code,"InvalidTable");AssertEq(sealed.Pieces.Len(),0);
+}

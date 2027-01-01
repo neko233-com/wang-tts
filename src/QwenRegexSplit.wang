@@ -1,0 +1,222 @@
+// Pinned Qwen fast-tokenizer ordered Split profile. No implicit normalization.
+// This is a bounded text segmentation primitive, not a model tokenizer.
+import Utf8;
+
+class RegexClassRange { private readonly Start: int32; private readonly End: int32; private readonly Mask: int32; }
+pub class RegexClassTable {
+    private readonly Ok: bool;
+    private readonly Code: string;
+    private readonly Profile: string;
+    private readonly RawSha256: string;
+    private readonly Ranges: [RegexClassRange];
+}
+pub class RegexPieces {
+    Ok: bool;
+    Code: string;
+    Pieces: List<string>;
+    ByteOffsets: List<int32>;
+    Work: int64;
+}
+// Only the declaring module can create/read the sealed table and row fields.
+pub fn QwenRegexTableOk(table: RegexClassTable) -> bool { return table.Ok; }
+pub fn QwenRegexTableCode(table: RegexClassTable) -> string { return table.Code.AsBytes().AsString(); }
+pub fn QwenRegexTableRawSha256(table: RegexClassTable) -> string { return table.RawSha256.AsBytes().AsString(); }
+pub fn QwenRegexTableRangeCount(table: RegexClassTable) -> int32 { return table.Ranges.Len(); }
+fn BadTable(code: string) -> RegexClassTable {
+    return new RegexClassTable { Ok:false, Code:code, Profile:"", RawSha256:"", Ranges:[] };
+}
+fn BadPieces(code: string) -> RegexPieces {
+    return new RegexPieces { Ok:false, Code:code, Pieces:List.New(), ByteOffsets:List.New(), Work:0 };
+}
+fn RawDigest(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes();
+    const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn HexScalar(data: bytes, offset: int32) -> int32 {
+    if (offset<0 || offset>data.Len()-6) { return -1; }
+    var value=0;
+    for i in 0..6 {
+        const b=data[offset+i]; var digit=-1;
+        if (b>=48 && b<=57) { digit=(b as int32)-48; }
+        else if (b>=65 && b<=70) { digit=(b as int32)-55; }
+        if (digit<0) { return -1; }
+        value=value*16+digit;
+    }
+    if (value>1114111 || (value>=55296 && value<=57343)) { return -1; }
+    return value;
+}
+fn ValidMask(value: int32) -> bool {
+    return value==2 || value==5 || value==9 || value==12 || value==13 || value==16;
+}
+fn ValidRange(a: int32,b: int32,previous: int32,mask: int32) -> bool {
+    return a>=0 && a>previous && b>=a && b<=1114111 && !(a<=57343 && b>=55296) && ValidMask(mask);
+}
+fn Has(mask: int32, bit: int32) -> bool { return (mask/bit)%2==1; }
+fn IsNewline(point: int32) -> bool { return point==10 || point==13; }
+fn IsPunctuation(mask: int32) -> bool { return !Has(mask,1) && !Has(mask,2) && !Has(mask,16); }
+
+// The two admitted raw digests are only the exact pinned table in LF or CRLF.
+pub fn LoadQwenRegexClasses(data: bytes,maxBytes: int32) -> RegexClassTable {
+    if (maxBytes<1 || maxBytes>65536 || data.Len()>maxBytes || (data.Len()!=40212 && data.Len()!=42576)) { return BadTable("TableBudgetOrExtent"); }
+    const sha=RawDigest(data);
+    const crlf=sha=="b6e8f13e39ce6ad46d2faa0fdac414b0e6d169d5c144d008467fbedce4e87b0d";
+    if (!crlf && sha!="e3272281b4721468618915e9dda03168bc88e9d8e44e87edbc78ac0589c0b54f") { return BadTable("TableDigest"); }
+    const header="WANG-QWEN-REGEX-CLASS-1\tONIG-16.0.0\t2363".AsBytes();
+    for i in 0..header.Len() { if (data[i]!=header[i]) { return BadTable("TableHeader"); } }
+    var pos=header.Len();
+    if (crlf) { if (data[pos]!=13) { return BadTable("TableHeader"); } pos+=1; }
+    if (data[pos]!=10) { return BadTable("TableHeader"); }
+    pos+=1;
+    var rows:[RegexClassRange]=[]; var previous=-1; var previousMask=-1;
+    for i in 0..2363 {
+        if (pos>data.Len()-17 || data[pos+6]!=9 || data[pos+13]!=9) { return BadTable("TableRecord"); }
+        const a=HexScalar(data,pos); const b=HexScalar(data,pos+7);
+        const x=data[pos+14]; const y=data[pos+15];
+        if (x<48 || x>57 || y<48 || y>57) { return BadTable("TableMask"); }
+        const mask=((x as int32)-48)*10+(y as int32)-48;
+        if (!ValidRange(a,b,previous,mask) || (a==previous+1 && mask==previousMask)) { return BadTable("TableRange"); }
+        rows.Push(new RegexClassRange { Start:a, End:b, Mask:mask });previous=b;previousMask=mask;
+        pos+=16;
+        if (crlf) { if (pos>=data.Len() || data[pos]!=13) { return BadTable("TableLine"); }pos+=1; }
+        if (pos>=data.Len() || data[pos]!=10) { return BadTable("TableLine"); }pos+=1;
+    }
+    if (pos!=data.Len()) { return BadTable("TableExtent"); }
+    return new RegexClassTable { Ok:true, Code:"", Profile:"QwenPatchedSplitOnig16", RawSha256:sha, Ranges:rows };
+}
+fn TableValid(table: RegexClassTable) -> bool {
+    if (!table.Ok || table.Profile!="QwenPatchedSplitOnig16" || table.Ranges.Len()!=2363) { return false; }
+    if (table.RawSha256!="e3272281b4721468618915e9dda03168bc88e9d8e44e87edbc78ac0589c0b54f" && table.RawSha256!="b6e8f13e39ce6ad46d2faa0fdac414b0e6d169d5c144d008467fbedce4e87b0d") { return false; }
+    var prev=-1;var prior=-1;
+    for i in 0..table.Ranges.Len() {
+        const row=table.Ranges[i];
+        if (!ValidRange(row.Start,row.End,prev,row.Mask) || (row.Start==prev+1 && row.Mask==prior)) { return false; }
+        prev=row.End;prior=row.Mask;
+    }
+    return true;
+}
+fn Mask(table: RegexClassTable,point: int32) -> int32 {
+    var low=0; var high=table.Ranges.Len();
+    while (low<high) {
+        const middle=low+(high-low)/2; const row=table.Ranges[middle];
+        if (point<row.Start) { high=middle; }
+        else if (point>row.End) { low=middle+1; }
+        else { return row.Mask; }
+    }
+    return 0;
+}
+fn MatchKind(point: int32,mask: int32,kind: int32) -> bool {
+    if (kind==1) { return Has(mask,4); }
+    if (kind==2) { return Has(mask,8); }
+    if (kind==3) { return IsPunctuation(mask); }
+    if (kind==4) { return Has(mask,16); }
+    return IsNewline(point) || point==47;
+}
+// All caches are reverse-indexed. A run end is exclusive; no scan/backtrack
+// can grow with input after this fixed set of linear passes.
+fn RunEnds(points: [int32],flags: [int32],kind: int32) -> [int32] {
+    const n=points.Len(); var result:[int32]=[];
+    for j in 0..n {
+        const i=n-1-j; var end=i;
+        if (MatchKind(points[i],flags[i],kind)) { end=i+1; if (j>0) { end=result[j-1]; } }
+        result.Push(end);
+    }
+    return result;
+}
+fn LastInRun(points: [int32],flags: [int32],kind: int32) -> [int32] {
+    const n=points.Len();var result:[int32]=[];
+    for j in 0..n {
+        const i=n-1-j;var last=-1;
+        var outer=Has(flags[i],4);var inner=Has(flags[i],8);
+        if (kind==2) { outer=Has(flags[i],16);inner=IsNewline(points[i]); }
+        if (outer) { if (inner) { last=i; } if (j>0 && result[j-1]>=0) { last=result[j-1]; } }
+        result.Push(last);
+    }
+    return result;
+}
+class Caches {
+    Upper:[int32]; Lower:[int32]; Punctuation:[int32]; Space:[int32]; Suffix:[int32];
+    LastLowerInUpper:[int32]; LastNewlineInSpace:[int32];
+}
+fn MakeCaches(points: [int32],flags: [int32]) -> Caches {
+    return new Caches {
+        Upper:RunEnds(points,flags,1), Lower:RunEnds(points,flags,2), Punctuation:RunEnds(points,flags,3),
+        Space:RunEnds(points,flags,4), Suffix:RunEnds(points,flags,5),
+        LastLowerInUpper:LastInRun(points,flags,1), LastNewlineInSpace:LastInRun(points,flags,2)
+    };
+}
+fn EndAt(rows: [int32],i: int32,n: int32) -> int32 {
+    if (i>=n) { return n; }
+    return rows[n-1-i];
+}
+fn LastAt(rows: [int32],i: int32,n: int32) -> int32 {
+    if (i>=n) { return -1; }
+    return rows[n-1-i];
+}
+fn FirstWord(cache: Caches,flags: [int32],start: int32,n: int32) -> int32 {
+    if (start>=n) { return -1; }
+    const upper=EndAt(cache.Upper,start,n);
+    if (upper<n && Has(flags[upper],8)) { return EndAt(cache.Lower,upper,n); }
+    const split=LastAt(cache.LastLowerInUpper,start,n);
+    if (split>=start) { return EndAt(cache.Lower,split,n); }
+    return -1;
+}
+fn SecondWord(cache: Caches,flags: [int32],start: int32,n: int32) -> int32 {
+    if (start>=n || !Has(flags[start],4)) { return -1; }
+    const upper=EndAt(cache.Upper,start,n);
+    return EndAt(cache.Lower,upper,n);
+}
+fn OptionalWordPrefix(point: int32,mask: int32) -> bool {
+    return !IsNewline(point) && !Has(mask,1) && !Has(mask,2);
+}
+fn NextPiece(cache: Caches,points: [int32],flags: [int32],i: int32,n: int32) -> int32 {
+    const optional=OptionalWordPrefix(points[i],flags[i]);
+    if (optional) { const a=FirstWord(cache,flags,i+1,n);if (a>i+1) { return a; } }
+    const first=FirstWord(cache,flags,i,n);if (first>i) { return first; }
+    if (optional) { const b=SecondWord(cache,flags,i+1,n);if (b>i+1) { return b; } }
+    const second=SecondWord(cache,flags,i,n);if (second>i) { return second; }
+    if (Has(flags[i],2)) { return i+1; }
+    var punct=i;
+    if (points[i]==32 && i+1<n && IsPunctuation(flags[i+1])) { punct=i+1; }
+    if (IsPunctuation(flags[punct])) { return EndAt(cache.Suffix,EndAt(cache.Punctuation,punct,n),n); }
+    if (Has(flags[i],16)) {
+        const last=LastAt(cache.LastNewlineInSpace,i,n);
+        if (last>=i) { return last+1; }
+        const end=EndAt(cache.Space,i,n);
+        if (end<n && end-i>=2) { return end-1; }
+        return end;
+    }
+    return -1;
+}
+
+// Fixed logical work admission: 2363 row validations, 64 units per decoded
+// scalar (classification and seven cache passes), 16 per emitted piece.
+// These are conservative logical charges, not measured CPU instructions.
+pub fn SplitQwenNormalizedText(table: RegexClassTable,input: string,maxBytes: int32,maxScalars: int32,maxPieces: int32,maxWork: int64) -> RegexPieces {
+    if (maxBytes<1 || maxBytes>262144 || maxScalars<1 || maxScalars>65536 || maxPieces<1 || maxPieces>65536 || maxWork<1 || maxWork>10000000) { return BadPieces("InvalidBudget"); }
+    if (input.Len()>maxBytes) { return BadPieces("InputBudget"); }
+    const raw=input.AsBytes();if (raw.Len()>maxBytes || !Utf8.valid(raw)) { return BadPieces("InputUtf8OrBudget"); }
+    if (maxWork<2363) { return BadPieces("WorkBudget"); }
+    if (!TableValid(table)) { return BadPieces("InvalidTable"); }
+    var work:int64=2363;var points:[int32]=[];var flags:[int32]=[];var offsets:[int32]=[];
+    var pos=0;
+    while (pos<raw.Len()) {
+        if (points.Len()>=maxScalars) { return BadPieces("ScalarBudget"); }
+        if (work>maxWork-64) { return BadPieces("WorkBudget"); }work+=64;
+        const scalar=Utf8.read(raw,pos);if (scalar.size<1 || scalar.size>raw.Len()-pos) { return BadPieces("InputUtf8OrBudget"); }
+        points.Push(scalar.point);flags.Push(Mask(table,scalar.point));offsets.Push(pos);pos+=scalar.size;
+    }
+    offsets.Push(raw.Len());
+    const cache=MakeCaches(points,flags);const n=points.Len();
+    const pieces: List<string> = List.New();const starts: List<int32> = List.New();var i=0;
+    while (i<n) {
+        if (pieces.Len()>=maxPieces) { return BadPieces("PieceBudget"); }
+        if (work>maxWork-16) { return BadPieces("WorkBudget"); }work+=16;
+        const end=NextPiece(cache,points,flags,i,n);
+        if (end<=i || end>n) { return BadPieces("NoProgress"); }
+        starts.Push(offsets[i]);pieces.Push(raw.Slice(offsets[i],offsets[end]).AsString());i=end;
+    }
+    starts.Push(raw.Len());
+    return new RegexPieces { Ok:true,Code:"",Pieces:pieces,ByteOffsets:starts,Work:work };
+}
