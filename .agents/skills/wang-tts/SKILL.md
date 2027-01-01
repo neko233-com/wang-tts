@@ -71,6 +71,8 @@ Use `BeginProjection` for a caller-owned bounded projection session; deliver exp
 
 Use `ProjectVerifiedFile` for explicit held local no-bias projection only when caller has independently trustworthy exact byte length, raw prefix SHA256 and ordered deterministic selected-window SHA256, stable owned file and bounded budgets. Whole-file provenance is separate; never claim selected ranges authenticate an entire model. No product write or download. See docs/VerifiedProjectionFile.md.
 
+Use `GatherVerifiedRows` and `ReadVerifiedVector` for bounded explicit held local row/vector selection under trustworthy expected raw prefix and per-occurrence range SHA256. Preserve requested row order and duplicates; exact table shape/finite values and per-read/cumulative/active element caps required. Never assume this authenticates unselected model bytes, tokenization or full artifact identity. See docs/VerifiedTensorFile.md.
+
 For future real local Qwen-style author-once character conditioning and independent quality acceptance, read PLAN's original Mandarin fixture/variant-capability/invalidation/weight-license section. Do not treat reusable reference metadata as actual voice synthesis or consent, and never let the generator grade its own correctness.
 
 ## Agent CLI planning workflow

@@ -19,6 +19,7 @@ import "./QwenTtsWeightPlan.wang" as QwenTtsWeightPlan;
 import "./TiledDense.wang" as TiledDense;
 import "./ProjectionStream.wang" as ProjectionStream;
 import "./VerifiedProjectionFile.wang" as VerifiedProjectionFile;
+import "./VerifiedTensorFile.wang" as VerifiedTensorFile;
 
 pub class VoiceProfile {
     Id: string;
@@ -260,4 +261,12 @@ pub fn BeginProjection(prefix: bytes, logicalFileBytes: int64, tensorName: strin
 // Read and verify exact bounded selected ranges from one explicit held local file.
 pub fn ProjectVerifiedFile(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, input: List<float64>, rows: int32, inputFeatures: int32, totalColumns: int64, expectedWindowSha256: List<string>, maxHeaderBytes: int32, maxTensors: int32, maxWindowBytes: int64, maxElements: int64, maxTotalWork: int64, maxTileWork: int64) -> TiledDense.DenseTileResult {
     return VerifiedProjectionFile.ProjectVerifiedFile(path,expectedFileBytes,expectedPrefixSha256,tensorName,input,rows,inputFeatures,totalColumns,expectedWindowSha256,maxHeaderBytes,maxTensors,maxWindowBytes,maxElements,maxTotalWork,maxTileWork);
+}
+
+// Verified explicit selected embedding rows and rank-one weight vectors.
+pub fn GatherVerifiedRows(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, tableRows: int64, columns: int32, indices: List<int64>, expectedRangeSha256: List<string>, maxHeaderBytes: int32, maxTensors: int32, maxRangeBytes: int64, maxTotalRawBytes: int64, maxElements: int64) -> VerifiedTensorFile.VerifiedTensorValues {
+    return VerifiedTensorFile.GatherVerifiedRows(path,expectedFileBytes,expectedPrefixSha256,tensorName,tableRows,columns,indices,expectedRangeSha256,maxHeaderBytes,maxTensors,maxRangeBytes,maxTotalRawBytes,maxElements);
+}
+pub fn ReadVerifiedVector(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, vectorElements: int32, expectedRangeSha256: string, maxHeaderBytes: int32, maxTensors: int32, maxRangeBytes: int64, maxTotalRawBytes: int64, maxElements: int64) -> VerifiedTensorFile.VerifiedTensorValues {
+    return VerifiedTensorFile.ReadVerifiedVector(path,expectedFileBytes,expectedPrefixSha256,tensorName,vectorElements,expectedRangeSha256,maxHeaderBytes,maxTensors,maxRangeBytes,maxTotalRawBytes,maxElements);
 }
