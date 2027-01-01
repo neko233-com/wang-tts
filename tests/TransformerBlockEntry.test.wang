@@ -1,0 +1,22 @@
+import "../src/Lib.wang" as WangTts;
+import "../src/TransformerBlock.wang" as TransformerBlock;
+
+fn One(a: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); return result;
+}
+fn Two(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+fn Identity() -> List<float64> {
+    const result = Two(1.0,0.0); result.Push(0.0); result.Push(1.0); return result;
+}
+@Test
+fn TransformerBlockPackageEntry() {
+    const weights = new TransformerBlock.BlockWeights { InputNormScale: Two(1.0,1.0), Query: Identity(), Key: Identity(), Value: Identity(), AttentionOutput: Identity(), PostNormScale: Two(1.0,1.0), Gate: Identity(), Up: Identity(), Down: Identity() };
+    const result = WangTts.RunTransformerBlock(Two(3.0,4.0),weights,One(0.0),One(1.0),1,2,2,2,2,2,"SplitHalf",true,0.5,67,32);
+    Assert(result.Ok);
+    AssertEq(result.Rows,1); AssertEq(result.Columns,2);
+    Assert(result.Values.Get(0)>4.322662003 && result.Values.Get(0)<4.322662007);
+    Assert(result.Values.Get(1)>6.050890995 && result.Values.Get(1)<6.050890999);
+    AssertEq(WangTts.RunTransformerBlock(Two(3.0,4.0),weights,One(0.0),One(1.0),1,2,2,2,2,2,"SplitHalf",true,0.5,67,31).Code,"WorkBudget");
+}

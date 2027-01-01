@@ -1,0 +1,16 @@
+import "../src/Lib.wang" as WangTts;
+fn Two(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+@Test
+fn GroupedAttentionPackageEntry() {
+    const query = Two(3.0,4.0);
+    const keyCache = Two(1.0,2.0);
+    const valueCache = Two(10.0,20.0);
+    const result = WangTts.AttendCachedGrouped(query,keyCache,valueCache,1,2,1,2,1,1,1,true,10,8);
+    Assert(result.Ok);
+    AssertEq(result.Rows,1); AssertEq(result.Columns,2);
+    Assert(result.Values.Get(0)>19.525741267 && result.Values.Get(0)<19.525741270);
+    Assert(result.Values.Get(1)>19.820137899 && result.Values.Get(1)<19.820137902);
+    AssertEq(WangTts.AttendCachedGrouped(query,keyCache,valueCache,1,2,1,2,1,1,1,true,10,7).Code,"WorkBudget");
+}

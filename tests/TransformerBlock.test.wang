@@ -1,0 +1,61 @@
+import "../src/TransformerBlock.wang" as Block;
+
+fn Two(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+fn Four(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result = Two(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Identity() -> List<float64> { return Four(1.0,0.0,0.0,1.0); }
+fn Weights() -> Block.BlockWeights {
+    return new Block.BlockWeights { InputNormScale: Two(1.0,1.0), Query: Identity(), Key: Identity(), Value: Identity(), AttentionOutput: Identity(), PostNormScale: Two(1.0,1.0), Gate: Identity(), Up: Identity(), Down: Identity() };
+}
+fn Near(actual: float64, expected: float64) -> bool {
+    if (actual != actual) { return false; }
+    return actual-expected < 0.000000001 && expected-actual < 0.000000001;
+}
+@Test
+fn EndToEndTwoTokenBlockReference() {
+    const model = Weights();
+    const input = Identity();
+    const first = Block.RunBlock(input,model,Two(1.0,1.0),Two(0.0,0.0),2,2,2,2,2,2,"SplitHalf",true,0.5,102,68);
+    Assert(first.Ok);
+    AssertEq(first.Rows,2); AssertEq(first.Columns,2);
+    Assert(Near(first.Values.Get(0),3.2477925784314774));
+    Assert(first.Values.Get(1)==0.0);
+    Assert(Near(first.Values.Get(2),0.3615170457794581));
+    Assert(Near(first.Values.Get(3),2.7684220154142665));
+    Assert(input.Get(0)==1.0 && model.Query.Get(0)==1.0);
+    const second = Block.RunBlock(Four(1.0,0.0,100.0,100.0),model,Two(1.0,1.0),Two(0.0,0.0),2,2,2,2,2,2,"SplitHalf",true,0.5,102,68);
+    Assert(second.Ok);
+    Assert(Near(second.Values.Get(0),first.Values.Get(0)));
+    Assert(second.Values.Get(1)==first.Values.Get(1));
+}
+@Test
+fn AggregateBudgetAndPreflightRefusal() {
+    const model = Weights();
+    const x = Identity();
+    const cos = Two(1.0,1.0); const sin = Two(0.0,0.0);
+    AssertEq(Block.RunBlock(x,model,cos,sin,2,2,2,2,2,2,"SplitHalf",true,0.5,101,68).Code,"ElementBudget");
+    AssertEq(Block.RunBlock(x,model,cos,sin,2,2,2,2,2,2,"SplitHalf",true,0.5,102,67).Code,"WorkBudget");
+    AssertEq(Block.RunBlock(x,model,cos,sin,4096,4096,4096,4096,4096,2,"SplitHalf",true,0.5,1048576,16777216).Code,"ElementBudget");
+    AssertEq(Block.RunBlock(Two(1.0,0.0),model,cos,sin,2,2,2,2,2,2,"SplitHalf",true,0.5,102,68).Code,"InvalidInputExtent");
+    model.Gate = Two(1.0,0.0);
+    AssertEq(Block.RunBlock(x,model,cos,sin,2,2,2,2,2,2,"SplitHalf",true,0.5,102,68).Code,"InvalidWeightExtent");
+}
+@Test
+fn StageFailureReturnsNoPartialBlock() {
+    const model = Weights();
+    model.Down = Four(1000000000000.0,1000000000000.0,1000000000000.0,1000000000000.0);
+    const result = Block.RunBlock(Identity(),model,Two(1.0,1.0),Two(0.0,0.0),2,2,2,2,2,2,"SplitHalf",true,0.5,102,68);
+    AssertEq(result.Code,"Down:OutputValue");
+    AssertEq(result.Values.Len(),0);
+    AssertEq(result.Rows,0);
+    const normal = Weights();
+    const badPhase = Block.RunBlock(Identity(),normal,Two(0.0,1.0),Two(0.0,0.0),2,2,2,2,2,2,"SplitHalf",true,0.5,102,68);
+    AssertEq(badPhase.Code,"QueryRotary:InvalidPhase");
+    AssertEq(badPhase.Values.Len(),0);
+    const nan = Block.RunBlock(Four(Math.Sqrt(-1.0),0.0,0.0,1.0),normal,Two(1.0,1.0),Two(0.0,0.0),2,2,2,2,2,2,"SplitHalf",true,0.5,102,68);
+    AssertEq(nan.Code,"InputNorm:InvalidValue");
+    AssertEq(nan.Values.Len(),0);
+}

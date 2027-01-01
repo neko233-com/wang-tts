@@ -1,0 +1,109 @@
+// CPU reference grouped-query attention over caller-owned cached K/V rows.
+// No cache mutation, device operation or model-specific configuration inference.
+import "./Tensor.wang" as Tensor;
+fn Failure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok: false, Code: code, Rows: 0, Columns: 0, Values: List.New() };
+}
+fn ValidValue(value: float64) -> bool {
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn ValidValues(values: List<float64>) -> bool {
+    var index: int32 = 0;
+    while (index < values.Len()) {
+        if (!ValidValue(values.Get(index))) { return false; }
+        index += 1;
+    }
+    return true;
+}
+// Q [queryRows,queryHeads,keyFeatures]; K [cacheRows,kvHeads,keyFeatures];
+// V [cacheRows,kvHeads,valueFeatures]. Token-major lists; cache contains
+// pastRows prior tokens followed by queryRows current tokens in same order.
+// Returns [queryRows,queryHeads*valueFeatures] and never modifies cache.
+pub fn AttendCache(query: List<float64>, keyCache: List<float64>, valueCache: List<float64>, queryRows: int32, cacheRows: int32, pastRows: int32, queryHeads: int32, kvHeads: int32, keyFeatures: int32, valueFeatures: int32, causal: bool, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    if (queryRows < 1 || queryRows > 4096 || cacheRows < 1 || cacheRows > 65536 || pastRows < 0 || pastRows > 65535 || cacheRows != pastRows+queryRows || queryHeads < 1 || queryHeads > 128 || kvHeads < 1 || kvHeads > queryHeads || queryHeads % kvHeads != 0 || keyFeatures < 1 || keyFeatures > 4096 || valueFeatures < 1 || valueFeatures > 4096 || maxElements < 1 || maxElements > 1048576 || maxMultiplyAdds < 1 || maxMultiplyAdds > 16777216) { return Failure("InvalidGeometryOrBudget"); }
+    const q = queryRows as int64;
+    const k = cacheRows as int64;
+    const h = queryHeads as int64;
+    const g = kvHeads as int64;
+    const d = keyFeatures as int64;
+    const v = valueFeatures as int64;
+    const queryElements = q*h*d;
+    const keyElements = k*g*d;
+    const valueElements = k*g*v;
+    const outputElements = q*h*v;
+    if (queryElements+keyElements+valueElements+outputElements+k > maxElements) { return Failure("ElementBudget"); }
+    var pairs = q*k;
+    if (causal) { pairs = q*(pastRows as int64+1)+q*(q-1)/2; }
+    if (pairs*h*(d+v) > maxMultiplyAdds) { return Failure("WorkBudget"); }
+    if (query.Len() as int64 != queryElements || keyCache.Len() as int64 != keyElements || valueCache.Len() as int64 != valueElements) { return Failure("InvalidExtent"); }
+    if (!ValidValues(query) || !ValidValues(keyCache) || !ValidValues(valueCache)) { return Failure("InvalidValue"); }
+    const groupSize = queryHeads/kvHeads;
+    const divisor = Math.Sqrt(keyFeatures as float64);
+    if (divisor != divisor || !(divisor > 0.0)) { return Failure("InvalidScale"); }
+    const scoreRow: List<float64> = List.New();
+    const output: List<float64> = List.New();
+    var row: int32 = 0;
+    while (row < cacheRows) { scoreRow.Push(0.0); row += 1; }
+    row = 0;
+    while (row < queryRows) {
+        var allowed = cacheRows;
+        if (causal) { allowed = pastRows+row+1; }
+        var head: int32 = 0;
+        while (head < queryHeads) {
+            const kvHead = head/groupSize;
+            const queryStart = (row*queryHeads+head)*keyFeatures;
+            var keyRow: int32 = 0;
+            var maximum = 0.0;
+            while (keyRow < allowed) {
+                const keyStart = (keyRow*kvHeads+kvHead)*keyFeatures;
+                var dot = 0.0;
+                var feature: int32 = 0;
+                while (feature < keyFeatures) {
+                    dot += query.Get(queryStart+feature)*keyCache.Get(keyStart+feature);
+                    feature += 1;
+                }
+                const score = dot/divisor;
+                if (!ValidValue(score)) { return Failure("ScoreValue"); }
+                scoreRow.Set(keyRow,score);
+                if (keyRow == 0 || score > maximum) { maximum = score; }
+                keyRow += 1;
+            }
+            var denominator = 0.0;
+            keyRow = 0;
+            while (keyRow < allowed) {
+                const shifted = scoreRow.Get(keyRow)-maximum;
+                var weight = 0.0;
+                if (shifted >= -750.0) { weight = Math.Exp(shifted); }
+                if (weight != weight || !(weight >= 0.0 && weight <= 1.0)) { return Failure("InvalidProbability"); }
+                scoreRow.Set(keyRow,weight);
+                denominator += weight;
+                keyRow += 1;
+            }
+            if (denominator != denominator || !(denominator >= 1.0 && denominator <= allowed as float64)) { return Failure("InvalidProbability"); }
+            keyRow = 0;
+            while (keyRow < allowed) {
+                const probability = scoreRow.Get(keyRow)/denominator;
+                if (probability != probability || !(probability >= 0.0 && probability <= 1.0)) { return Failure("InvalidProbability"); }
+                scoreRow.Set(keyRow,probability);
+                keyRow += 1;
+            }
+            var column: int32 = 0;
+            while (column < valueFeatures) {
+                var sum = 0.0;
+                keyRow = 0;
+                while (keyRow < allowed) {
+                    const valueStart = (keyRow*kvHeads+kvHead)*valueFeatures;
+                    sum += scoreRow.Get(keyRow)*valueCache.Get(valueStart+column);
+                    keyRow += 1;
+                }
+                if (!ValidValue(sum)) { return Failure("OutputValue"); }
+                output.Push(sum);
+                column += 1;
+            }
+            head += 1;
+        }
+        row += 1;
+    }
+    return new Tensor.TensorResult { Ok: true, Code: "", Rows: queryRows, Columns: queryHeads*valueFeatures, Values: output };
+}

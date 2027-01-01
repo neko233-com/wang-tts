@@ -1,0 +1,95 @@
+// Small one-block, no-bias CPU transformer reference using existing operators.
+// All weights and phase tables are supplied by the caller; no model loader.
+import "./Tensor.wang" as Tensor;
+import "./Activation.wang" as Activation;
+import "./Attention.wang" as Attention;
+import "./Rotary.wang" as Rotary;
+
+pub class BlockWeights {
+    InputNormScale: List<float64>;
+    Query: List<float64>;
+    Key: List<float64>;
+    Value: List<float64>;
+    AttentionOutput: List<float64>;
+    PostNormScale: List<float64>;
+    Gate: List<float64>;
+    Up: List<float64>;
+    Down: List<float64>;
+}
+fn Failure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok: false, Code: code, Rows: 0, Columns: 0, Values: List.New() };
+}
+fn ValidValue(value: float64) -> bool {
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn AddResidual(left: List<float64>, right: List<float64>, rows: int32, hidden: int32) -> Tensor.TensorResult {
+    const count = rows*hidden;
+    if (left.Len() != count || right.Len() != count) { return Failure("ResidualExtent"); }
+    const output: List<float64> = List.New();
+    var index: int32 = 0;
+    while (index < count) {
+        const value = left.Get(index)+right.Get(index);
+        if (!ValidValue(value)) { return Failure("ResidualValue"); }
+        output.Push(value);
+        index += 1;
+    }
+    return new Tensor.TensorResult { Ok: true, Code: "", Rows: rows, Columns: hidden, Values: output };
+}
+// Pre-norm, single-head attention with explicit phase table, output residual,
+// post-attention RMS norm, SwiGLU FFN and second residual. No bias/KV cache.
+pub fn RunBlock(input: List<float64>, weights: BlockWeights, cosine: List<float64>, sine: List<float64>, rows: int32, hidden: int32, keyFeatures: int32, valueFeatures: int32, feedForward: int32, rotaryFeatures: int32, rotaryLayout: string, causal: bool, epsilon: float64, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    if (rows < 1 || rows > 4096 || hidden < 1 || hidden > 4096 || keyFeatures < 2 || keyFeatures > 4096 || valueFeatures < 1 || valueFeatures > 4096 || feedForward < 1 || feedForward > 4096 || rotaryFeatures < 2 || rotaryFeatures > keyFeatures || rotaryFeatures % 2 != 0 || (rotaryLayout != "Interleaved" && rotaryLayout != "SplitHalf") || maxElements < 1 || maxElements > 1048576 || maxMultiplyAdds < 1 || maxMultiplyAdds > 16777216 || epsilon != epsilon || !(epsilon >= 0.000000000001 && epsilon <= 1.0)) { return Failure("InvalidGeometryOrBudget"); }
+    const n = rows as int64;
+    const h = hidden as int64;
+    const d = keyFeatures as int64;
+    const v = valueFeatures as int64;
+    const f = feedForward as int64;
+    const phaseElements = n*(rotaryFeatures as int64/2);
+    const weightElements = 2*h+2*h*d+2*h*v+3*h*f;
+    // Conservative total logical input/weight/phase and all output/intermediate lists,
+    // including attention score row. Does not assume lifetime reuse or GC reclamation.
+    const aggregateElements = weightElements+7*n*h+4*n*d+2*n*v+3*n*f+n+2*phaseElements;
+    if (aggregateElements > maxElements) { return Failure("ElementBudget"); }
+    var pairs = n*n;
+    if (causal) { pairs = n*(n+1)/2; }
+    const multiplyAdds = n*(2*h*d+2*h*v+3*h*f)+pairs*(d+v);
+    if (multiplyAdds > maxMultiplyAdds) { return Failure("WorkBudget"); }
+    if (input.Len() as int64 != n*h || cosine.Len() as int64 != phaseElements || sine.Len() as int64 != phaseElements) { return Failure("InvalidInputExtent"); }
+    if (weights.InputNormScale.Len() as int64 != h || weights.PostNormScale.Len() as int64 != h ||
+        weights.Query.Len() as int64 != d*h || weights.Key.Len() as int64 != d*h ||
+        weights.Value.Len() as int64 != v*h || weights.AttentionOutput.Len() as int64 != h*v ||
+        weights.Gate.Len() as int64 != f*h || weights.Up.Len() as int64 != f*h || weights.Down.Len() as int64 != h*f) { return Failure("InvalidWeightExtent"); }
+    const noBias: List<float64> = List.New();
+    const norm1 = Tensor.RmsNorm(input,weights.InputNormScale,rows,hidden,epsilon,maxElements);
+    if (!norm1.Ok) { return Failure("InputNorm:"+norm1.Code); }
+    const q = Tensor.Dense(norm1.Values,weights.Query,noBias,rows,hidden,keyFeatures,maxElements,maxMultiplyAdds);
+    if (!q.Ok) { return Failure("Query:"+q.Code); }
+    const k = Tensor.Dense(norm1.Values,weights.Key,noBias,rows,hidden,keyFeatures,maxElements,maxMultiplyAdds);
+    if (!k.Ok) { return Failure("Key:"+k.Code); }
+    const val = Tensor.Dense(norm1.Values,weights.Value,noBias,rows,hidden,valueFeatures,maxElements,maxMultiplyAdds);
+    if (!val.Ok) { return Failure("Value:"+val.Code); }
+    const qr = Rotary.ApplyRotary(q.Values,cosine,sine,rows,keyFeatures,rotaryFeatures,rotaryLayout,maxElements);
+    if (!qr.Ok) { return Failure("QueryRotary:"+qr.Code); }
+    const kr = Rotary.ApplyRotary(k.Values,cosine,sine,rows,keyFeatures,rotaryFeatures,rotaryLayout,maxElements);
+    if (!kr.Ok) { return Failure("KeyRotary:"+kr.Code); }
+    const attention = Attention.SelfAttention(qr.Values,kr.Values,val.Values,rows,keyFeatures,valueFeatures,causal,maxElements,maxMultiplyAdds);
+    if (!attention.Ok) { return Failure("Attention:"+attention.Code); }
+    const projected = Tensor.Dense(attention.Values,weights.AttentionOutput,noBias,rows,valueFeatures,hidden,maxElements,maxMultiplyAdds);
+    if (!projected.Ok) { return Failure("AttentionOutput:"+projected.Code); }
+    const residual1 = AddResidual(input,projected.Values,rows,hidden);
+    if (!residual1.Ok) { return Failure("AttentionResidual:"+residual1.Code); }
+    const norm2 = Tensor.RmsNorm(residual1.Values,weights.PostNormScale,rows,hidden,epsilon,maxElements);
+    if (!norm2.Ok) { return Failure("PostNorm:"+norm2.Code); }
+    const gate = Tensor.Dense(norm2.Values,weights.Gate,noBias,rows,hidden,feedForward,maxElements,maxMultiplyAdds);
+    if (!gate.Ok) { return Failure("Gate:"+gate.Code); }
+    const up = Tensor.Dense(norm2.Values,weights.Up,noBias,rows,hidden,feedForward,maxElements,maxMultiplyAdds);
+    if (!up.Ok) { return Failure("Up:"+up.Code); }
+    const activated = Activation.SwiGlu(gate.Values,up.Values,rows,feedForward,maxElements);
+    if (!activated.Ok) { return Failure("SwiGlu:"+activated.Code); }
+    const down = Tensor.Dense(activated.Values,weights.Down,noBias,rows,feedForward,hidden,maxElements,maxMultiplyAdds);
+    if (!down.Ok) { return Failure("Down:"+down.Code); }
+    const residual2 = AddResidual(residual1.Values,down.Values,rows,hidden);
+    if (!residual2.Ok) { return Failure("FeedForwardResidual:"+residual2.Code); }
+    return residual2;
+}

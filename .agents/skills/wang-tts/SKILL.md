@@ -50,3 +50,9 @@ Public `SelfAttention`: checked single-head square Q/K/V, explicit causal key ra
 ## Explicit CTC token-table text
 
 Use `DecodeCtcText` with a canonical CTC receipt and caller-owned parallel vocabulary/role tables. Selected text is valid bounded UTF-8; literal or explicit U+2581 metaspace only. Tags are opaque caller-reported metadata, never inferred or inserted into text. Do not claim tokenizer or model compliance, confidence, alignment or semantic inference. Read docs/CtcText.md. Run only affected tiny direct/entry cases under stock0 Source/WBC/native, no real voices or model weights.
+
+## Composed model graph and GQA cache math
+
+Construct `TransformerBlock.BlockWeights` directly using the explicit public module import for caller-owned typed matrix/scale lists, then use `RunTransformerBlock` to execute the narrow no-bias single-head reference with strict complete weight/input/phase extent checks and aggregate logical/work limits before execution. All stage failures return empty output with fixed stage codes; no real model compatibility, automatic parameter IO, stack, acoustic decoder or speech claim. `AttendCachedGrouped` accepts explicit token-major caller K/V cache including current rows and past offset, grouping query heads to KV heads; no mutation or lifecycle management. Read docs/TransformerBlock.md and docs/GroupedAttention.md. Strict affected direct/entry tests only (stock0 Source/WBC/native), no checkpoint downloads.
+
+For future real local Qwen-style author-once character conditioning and independent quality acceptance, read PLAN's original Mandarin fixture/variant-capability/invalidation/weight-license section. Do not treat reusable reference metadata as actual voice synthesis or consent, and never let the generator grade its own correctness.

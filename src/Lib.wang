@@ -9,6 +9,8 @@ import "./CtcDecode.wang" as CtcDecode;
 import "./Attention.wang" as Attention;
 import "./Rotary.wang" as Rotary;
 import "./CtcText.wang" as CtcText;
+import "./TransformerBlock.wang" as TransformerBlock;
+import "./GroupedAttention.wang" as GroupedAttention;
 
 pub class VoiceProfile {
     Id: string;
@@ -194,4 +196,14 @@ pub fn DecodeCtcText(decoded: CtcDecode.CtcDecodeResult, pieces: List<string>, r
     maxSelectedPieceBytes: int64, maxTextBytes: int64) -> CtcText.CtcTextResult {
     return CtcText.DecodeCtcText(decoded,pieces,roles,mode,dropInitialMarker,maxPieceBytes,
         maxSelectedPieceBytes,maxTextBytes);
+}
+
+// Typed caller-supplied no-bias block weights; no automatic file or model IO.
+pub fn RunTransformerBlock(input: List<float64>, weights: TransformerBlock.BlockWeights, cosine: List<float64>, sine: List<float64>, rows: int32, hidden: int32, keyFeatures: int32, valueFeatures: int32, feedForward: int32, rotaryFeatures: int32, rotaryLayout: string, causal: bool, epsilon: float64, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    return TransformerBlock.RunBlock(input,weights,cosine,sine,rows,hidden,keyFeatures,valueFeatures,feedForward,rotaryFeatures,rotaryLayout,causal,epsilon,maxElements,maxMultiplyAdds);
+}
+
+// Grouped-query attention over explicit caller-owned cached K/V token rows.
+pub fn AttendCachedGrouped(query: List<float64>, keyCache: List<float64>, valueCache: List<float64>, queryRows: int32, cacheRows: int32, pastRows: int32, queryHeads: int32, kvHeads: int32, keyFeatures: int32, valueFeatures: int32, causal: bool, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    return GroupedAttention.AttendCache(query,keyCache,valueCache,queryRows,cacheRows,pastRows,queryHeads,kvHeads,keyFeatures,valueFeatures,causal,maxElements,maxMultiplyAdds);
 }

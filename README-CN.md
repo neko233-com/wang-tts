@@ -46,3 +46,9 @@
 包入口 `DecodeCtcText` 校验 CTC 结果的结构，使用调用方明确提供的词表及角色表，保留字面 UTF-8 或选择显式 U+2581 metaspace，严格限制选中词片及输出字节预算，记录精确文本字节范围和帧网格时间。语言、情绪、音频事件和控制标签仅保留为调用方报告的独立元数据，不插入文本；保留原始 CRLF/LF，不代表实际 ASR、tokenizer、SentencePiece 兼容、置信度或语义识别。详见 [CTC 文本契约](docs/CtcText.md)。
 
 实际官方 Wang 1.1.0 macOS ARM64 CWANG=0：严格所有权检查 58 函数、4 模块、零诊断；4 个新增直接合成用例分别通过 Source VM/WBC/Native 各 4/4。另一个本地公共入口样例分别通过 Source VM/WBC/Native 各 1/1；包入口严格检查 214 函数、14 模块和样例 215 函数、15 模块，零诊断。未重复直接测试，未验证远程安装、真实模型或其他平台。
+
+## 完整单层参考图与缓存分组注意力
+
+通过显式公开模块类型导入构造调用方持有的 `TransformerBlock.BlockWeights`，公共入口 `RunTransformerBlock` 执行真实的有界单头无 bias 参考层：前后 RMSNorm、Q/K/V 投影、明确相位 RoPE、因果/全量注意力、输出投影及残差、gate/up、SwiGLU、down 和第二残差。预先校验各权重/输入/相位形状、保守逻辑中间张量总量和累计乘加预算，任何阶段失败不返回部分结果。详见 [Transformer 参考层](docs/TransformerBlock.md)。官方 Wang1.1.0 macOS ARM64 CWANG=0，真实跑通独立数值 oracle 的两 token 微型合成完整图，严格检查及 VM/WBC/Native 各3/3；另一个本地公共入口样例分别通过 Source VM/WBC/Native 各 1/1；包入口与样例严格所有权检查零诊断。尚不代表真实训练模型、完整多层图或实际语音推理。
+
+`AttendCachedGrouped` 对调用方提供的 token-major 缓存 K/V 运行分组查询注意力，明确 past/current 对齐、因果键范围、分组映射、稳定 softmax 和单行复用；不会修改缓存或自动管理设备、位置、缓存生命周期。详见 [GQA 契约](docs/GroupedAttention.md)。直接源码严格检查及 VM/WBC/Native 各4/4，包括增量末 token 与全量因果末 token 数值一致；另一个本地公共入口样例分别通过 Source VM/WBC/Native 各 1/1；包入口与样例严格所有权检查零诊断。未下载真实模型权重或语音数据，未验证其他平台、安装、音质或吞吐量。

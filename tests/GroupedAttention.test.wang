@@ -1,0 +1,63 @@
+import "../src/GroupedAttention.wang" as Grouped;
+
+fn Two(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+fn Four(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result = Two(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Near(actual: float64, expected: float64) -> bool {
+    if (actual != actual) { return false; }
+    return actual-expected < 0.000000001 && expected-actual < 0.000000001;
+}
+@Test
+fn SharedKvHeadsAndCausalReference() {
+    const q = Four(1.0,2.0,3.0,4.0);
+    const k = Two(1.0,2.0);
+    const v = Two(10.0,20.0);
+    const causal = Grouped.AttendCache(q,k,v,2,2,0,2,1,1,1,true,14,12);
+    Assert(causal.Ok); AssertEq(causal.Rows,2); AssertEq(causal.Columns,2);
+    Assert(causal.Values.Get(0)==10.0 && causal.Values.Get(1)==10.0);
+    Assert(Near(causal.Values.Get(2),19.525741268224333));
+    Assert(Near(causal.Values.Get(3),19.820137900379084));
+    const full = Grouped.AttendCache(q,k,v,2,2,0,2,1,1,1,false,14,16);
+    Assert(full.Ok);
+    Assert(Near(full.Values.Get(0),17.31058578630005));
+    Assert(Near(full.Values.Get(1),18.807970779778824));
+}
+@Test
+fn OffsetAlignedCachedFinalQueryMatchesFullCausal() {
+    const q = Four(1.0,2.0,3.0,4.0);
+    const k = Two(1.0,2.0); const v = Two(10.0,20.0);
+    const full = Grouped.AttendCache(q,k,v,2,2,0,2,1,1,1,true,14,12);
+    const cached = Grouped.AttendCache(Two(3.0,4.0),k,v,1,2,1,2,1,1,1,true,10,8);
+    Assert(full.Ok && cached.Ok);
+    AssertEq(cached.Rows,1); AssertEq(cached.Columns,2);
+    Assert(Near(cached.Values.Get(0),full.Values.Get(2)));
+    Assert(Near(cached.Values.Get(1),full.Values.Get(3)));
+    Assert(k.Get(1)==2.0 && v.Get(1)==20.0);
+}
+@Test
+fn FourQueryHeadsGroupedIntoTwoKvHeads() {
+    const q = Four(1.0,2.0,3.0,4.0);
+    const key = Two(2.0,5.0); const value = Two(7.0,11.0);
+    const result = Grouped.AttendCache(q,key,value,1,1,0,4,2,1,1,true,13,8);
+    Assert(result.Ok);
+    AssertEq(result.Rows,1); AssertEq(result.Columns,4);
+    Assert(result.Values.Get(0)==7.0 && result.Values.Get(1)==7.0);
+    Assert(result.Values.Get(2)==11.0 && result.Values.Get(3)==11.0);
+}
+@Test
+fn RejectGeometryBudgetAndLateScores() {
+    const q = Four(1.0,2.0,3.0,4.0); const k = Two(1.0,2.0); const v = Two(10.0,20.0);
+    AssertEq(Grouped.AttendCache(q,k,v,2,2,0,2,1,1,1,true,13,12).Code,"ElementBudget");
+    AssertEq(Grouped.AttendCache(q,k,v,2,2,0,2,1,1,1,true,14,11).Code,"WorkBudget");
+    AssertEq(Grouped.AttendCache(q,k,v,2,2,1,2,1,1,1,true,14,12).Code,"InvalidGeometryOrBudget");
+    AssertEq(Grouped.AttendCache(q,k,v,2,2,0,3,2,1,1,true,24,24).Code,"InvalidGeometryOrBudget");
+    AssertEq(Grouped.AttendCache(q,k,v,1,2,1,2,1,1,1,true,10,8).Code,"InvalidExtent");
+    AssertEq(Grouped.AttendCache(q,k,v,4096,65536,61440,128,128,4096,4096,true,1048576,16777216).Code,"ElementBudget");
+    const late = Grouped.AttendCache(Four(0.0,0.0,1000000000000.0,1.0),Two(1000000000000.0,0.0),v,2,2,0,2,1,1,1,true,14,12);
+    AssertEq(late.Code,"ScoreValue"); AssertEq(late.Values.Len(),0);
+    const nan = Grouped.AttendCache(Four(0.0,0.0,0.0,Math.Sqrt(-1.0)),k,v,2,2,0,2,1,1,1,true,14,12);
+    AssertEq(nan.Code,"InvalidValue"); AssertEq(nan.Values.Len(),0);
+}
