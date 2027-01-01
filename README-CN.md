@@ -57,7 +57,7 @@
 
 `RunReferenceCheckpoint` 从调用方提供的有界完整 SafeTensors（≤256 KiB、1..8 层）、封闭 `DecoderReference1` 配置及独立可信的 SHA256(原始字节的小写十六进制 ASCII) 身份开始，严格名称/秩/形状、有界 F32/F16/BF16 数值解码与全图预算，实际输出有序 decoder logits。官方 Wang1.1.0 macOS ARM64 CWANG=0 直接严格145/12/0、4 个合成用例分别 Source VM/WBC/Native 各4/4（1,803 字节两层混合数据类型权重及拒绝控制）。另一个 1,008 字节 F16 单层双 token 本地公共入口样例分别通过 Source VM/WBC/Native 各1/1，包入口238函数/18模块、样例242/19，严格所有权零诊断；独立 logits 及135元素/76乘加项预算和75项拒绝。详见 [参考权重契约](docs/DecoderReference.md)。这是独立参考格式，不代表兼容实际模型、大文件范围读取、tokenizer 或语音推理，也未验收吞吐与其他平台。
 
-## Agent 本地批量规划 CLI
+## Agent 本地批量规划和客观 PCM 检查 CLI
 
 详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：
 
@@ -68,4 +68,4 @@ CWANG=0 wang build-bin cli/Main.wang --backend native --no-plugins -o build-nati
 ./build-native/wang-tts plan cli/examples/Batch.example.json
 ```
 
-请使用自己专用的新输出目录。CLI 只读取明确提供的有界本地清单，重复 ID、非法格式、预算超限和不支持的命令原子拒绝；输出结构化任务计划及确定性的非保密条件指纹，不输出台词或音色描述。不执行语音合成、ASR、模型推理或联网。实际 Wang 1.1.0 macOS ARM64 CWANG=0：12 项模块增量测试、9 项真实源码 CLI 进程通过，另一次原生 Mach-O 可执行文件构建及 6 项独立原生进程验收通过，输出 JSON 与源码逐字节一致，退出码也一致。临时二进制已清理，未发布可执行程序、安装或验证其他平台及真实语音。
+请使用自己专用的新输出目录。`plan` 只读取明确提供的有界本地清单，重复 ID、非法格式、预算超限和不支持的命令原子拒绝；输出结构化任务计划及确定性的非保密条件指纹，不输出台词或音色描述。不执行语音合成、ASR、模型推理或联网。`inspect-pcm <batch-manifest> <job-id> <raw-q31-file> <silence-abs-q31>` 对明确提供的有界原始 PCM 文件计算字节 SHA256 和客观 Q31 指标，绑定已校验的任务条件，不代表音色、台词、提供方或语义正确性。详见 [PCM 检查契约](docs/PcmInspection.md)。本轮新增 9 项模块测试、8 项真实源码 CLI 进程、一次本地原生构建、6 项独立原生进程验收（5 项源码输出一致及 1 项原有 plan 兼容性校验）；未重复旧套件或发布二进制。此前实际 Wang 1.1.0 macOS ARM64 CWANG=0：12 项模块增量测试、9 项真实源码 CLI 进程通过，另一次原生 Mach-O 可执行文件构建及 6 项独立原生进程验收通过，输出 JSON 与源码逐字节一致，退出码也一致。临时二进制已清理，未发布可执行程序、安装或验证其他平台及真实语音。

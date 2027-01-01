@@ -1,6 +1,8 @@
 import OperatingSystem;
 import FileSystem;
 import "./BatchPlan.wang" as BatchPlan;
+import "./InspectPcm.wang" as Inspection;
+import JsonWire;
 
 fn Emit(result: json) {
     Io.Println(Json.Stringify(result));
@@ -9,7 +11,26 @@ fn Emit(result: json) {
 fn main() {
     const args = OperatingSystem.args();
     if (args.Len() == 1 && args.Get(0) == "capabilities") {
-        Io.Println(Json.Stringify(BatchPlan.Capabilities()));
+        const capabilities = BatchPlan.Capabilities();
+        Json.Put(capabilities,"inspectPcm",Json.FromBool(true));
+        Json.Put(capabilities,"maxPcmInspectionBytes",Json.FromI64(1048576));
+        Io.Println(Json.Stringify(capabilities));
+        return;
+    }
+    if (args.Len() > 0 && args.Get(0) == "inspect-pcm") {
+        if (args.Len() != 5) { Emit(Inspection.InputRefusal("Usage")); return; }
+        const threshold = args.Get(4);
+        if (threshold.Len() < 1 || threshold.Len() > 10) {
+            Emit(Inspection.InputRefusal("InvalidSilenceThreshold")); return;
+        }
+        const spelling = threshold.AsBytes();
+        const parsed = JsonWire.read_i64_window(spelling,0,spelling.Len());
+        if (!parsed.ok || parsed.value < 0 || parsed.value > 2147483648) {
+            Emit(Inspection.InputRefusal("InvalidSilenceThreshold")); return;
+        }
+        const manifest = FileSystem.read_byte_buf_limited(args.Get(1),1048576);
+        if (!manifest.ok) { Emit(Inspection.InputRefusal("ManifestReadFailed")); return; }
+        Emit(Inspection.InspectPcmFile(manifest.data,args.Get(2),args.Get(3),parsed.value));
         return;
     }
     if (args.Len() != 2 || args.Get(0) != "plan") {

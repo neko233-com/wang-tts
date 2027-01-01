@@ -1,0 +1,127 @@
+import FileSystem;
+import "./BatchPlan.wang" as BatchPlan;
+import "../src/Lib.wang" as Tts;
+
+class PcmSelection {
+    Ok: bool;
+    Code: string;
+    JobId: string;
+    ConditionSha256: string;
+    MaxPcmBytes: int64;
+    SampleRate: int32;
+    Channels: int32;
+}
+fn RejectSelection(code: string) -> PcmSelection {
+    return new PcmSelection { Ok: false, Code: code, JobId: "", ConditionSha256: "",
+        MaxPcmBytes: 0, SampleRate: 0, Channels: 0 };
+}
+fn Refusal(code: string) -> json {
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsPcmInspection1"));
+    Json.Put(r,"ok",Json.FromBool(false));
+    Json.Put(r,"code",Json.FromString(code));
+    Json.Put(r,"jobId",Json.FromString(""));
+    Json.Put(r,"conditionSha256",Json.FromString(""));
+    Json.Put(r,"pcmSha256",Json.FromString(""));
+    Json.Put(r,"pcmBytes",Json.FromI64(0));
+    Json.Put(r,"maxPcmBytes",Json.FromI64(0));
+    Json.Put(r,"metrics",Json.Null());
+    return r;
+}
+fn Select(manifest: bytes, jobId: string, silenceAbsQ31: int64) -> PcmSelection {
+    if (silenceAbsQ31 < 0 || silenceAbsQ31 > 2147483648) { return RejectSelection("InvalidSilenceThreshold"); }
+    if (jobId.Len() < 1 || jobId.Len() > 96 || jobId.AsBytes().Len() > 96) { return RejectSelection("JobNotFound"); }
+    const plan = BatchPlan.PlanManifest(manifest);
+    if (!Json.AsBool(Json.Get(plan,"ok"))) {
+        return RejectSelection("BatchPlan:"+Json.AsString(Json.Get(plan,"code")));
+    }
+    // The entire same caller-owned manifest was already closed-schema and
+    // exact integer validated; use its selected row at the same ordered index.
+    const doc = Json.Parse(manifest.AsString());
+    const jobs = Json.Get(doc,"jobs");
+    const rows = Json.Get(plan,"jobs");
+    for i in 0..(Json.Len(rows) as int32) {
+        const path = "["+ToString(i)+"]";
+        const row = Json.Get(rows,path);
+        if (Json.AsString(Json.Get(row,"jobId")) == jobId) {
+            const job = Json.Get(jobs,path);
+            if (Json.AsString(Json.Get(job,"id")) != jobId) { return RejectSelection("PlanRowMismatch"); }
+            return new PcmSelection { Ok: true, Code: "", JobId: jobId,
+                ConditionSha256: Json.AsString(Json.Get(row,"conditionSha256")),
+                MaxPcmBytes: Json.AsI64(Json.Get(row,"maxPcmBytes")),
+                SampleRate: Json.AsI64(Json.Get(job,"sampleRate")) as int32,
+                Channels: Json.AsI64(Json.Get(job,"channels")) as int32 };
+        }
+    }
+    return RejectSelection("JobNotFound");
+}
+fn ByteDigest(pcm: bytes) -> string {
+    // Exact raw bytes, not UTF-8 conversion of the PCM. Bounded hex carrier.
+    const digits = "0123456789abcdef".AsBytes();
+    const hex = Bytes.New(pcm.Len()*2);
+    for i in 0..pcm.Len() {
+        const value = pcm[i];
+        hex.Set(i*2,digits[value/16]);
+        hex.Set(i*2+1,digits[value%16]);
+    }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn AnalyzeSelected(selected: PcmSelection, pcm: bytes, silenceAbsQ31: int64) -> json {
+    if (pcm.Len() > 1048576) { return Refusal("PcmInputLimit"); }
+    const analysis = Tts.AnalyzeQ31(pcm,selected.SampleRate,selected.Channels,silenceAbsQ31,selected.MaxPcmBytes);
+    if (!analysis.Ok) { return Refusal(analysis.Code); }
+    const metrics = Json.Object();
+    Json.Put(metrics,"sampleRate",Json.FromI64(analysis.SampleRate));
+    Json.Put(metrics,"channels",Json.FromI64(analysis.Channels));
+    Json.Put(metrics,"frames",Json.FromI64(analysis.Frames));
+    Json.Put(metrics,"samples",Json.FromI64(analysis.Samples));
+    Json.Put(metrics,"durationUsFloor",Json.FromI64(analysis.DurationUsFloor));
+    Json.Put(metrics,"silenceAbsQ31",Json.FromI64(analysis.SilenceAbsQ31));
+    Json.Put(metrics,"silentFrames",Json.FromI64(analysis.SilentFrames));
+    Json.Put(metrics,"leadingSilentFrames",Json.FromI64(analysis.LeadingSilentFrames));
+    Json.Put(metrics,"trailingSilentFrames",Json.FromI64(analysis.TrailingSilentFrames));
+    Json.Put(metrics,"longestSilentFrames",Json.FromI64(analysis.LongestSilentFrames));
+    Json.Put(metrics,"clippedSamples",Json.FromI64(analysis.ClippedSamples));
+    Json.Put(metrics,"clippedFrames",Json.FromI64(analysis.ClippedFrames));
+    Json.Put(metrics,"peakAbsQ31",Json.FromI64(analysis.PeakAbsQ31));
+    Json.Put(metrics,"meanSquareQ30Floor",Json.FromI64(analysis.MeanSquareQ30Floor));
+    Json.Put(metrics,"rmsQ15Floor",Json.FromI64(analysis.RmsQ15Floor));
+
+    const result = Json.Object();
+    Json.Put(result,"format",Json.FromString("WangTtsPcmInspection1"));
+    Json.Put(result,"ok",Json.FromBool(true));
+    Json.Put(result,"code",Json.FromString(""));
+    Json.Put(result,"jobId",Json.FromString(selected.JobId));
+    Json.Put(result,"conditionSha256",Json.FromString(selected.ConditionSha256));
+    Json.Put(result,"pcmSha256",Json.FromString(ByteDigest(pcm)));
+    Json.Put(result,"pcmBytes",Json.FromI64(pcm.Len()));
+    Json.Put(result,"maxPcmBytes",Json.FromI64(selected.MaxPcmBytes));
+    Json.Put(result,"metrics",metrics);
+    return result;
+}
+
+// Pure caller-owned bytes, no I/O. No assumption that PCM is generated by
+// this job, has any semantic quality or is derived from a real model.
+pub fn InspectPcm(manifest: bytes, jobId: string, pcm: bytes, silenceAbsQ31: int64) -> json {
+    const selected = Select(manifest,jobId,silenceAbsQ31);
+    if (!selected.Ok) { return Refusal(selected.Code); }
+    return AnalyzeSelected(selected,pcm,silenceAbsQ31);
+}
+// The CLI admits the entire manifest and selects one exact job before
+// touching the explicit caller path. Never derive a path from job identity.
+pub fn InspectPcmFile(manifest: bytes, jobId: string, path: string, silenceAbsQ31: int64) -> json {
+    const selected = Select(manifest,jobId,silenceAbsQ31);
+    if (!selected.Ok) { return Refusal(selected.Code); }
+    var cap = selected.MaxPcmBytes;
+    if (cap > 1048576) { cap = 1048576; }
+    const input = FileSystem.read_byte_buf_limited(path,cap);
+    if (!input.ok) { return Refusal("PcmReadFailed"); }
+    return AnalyzeSelected(selected,input.data,silenceAbsQ31);
+}
+
+pub fn InputRefusal(code: string) -> json {
+    if (code == "Usage" || code == "ManifestReadFailed" || code == "InvalidSilenceThreshold") {
+        return Refusal(code);
+    }
+    return Refusal("Usage");
+}

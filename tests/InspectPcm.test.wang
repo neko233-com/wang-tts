@@ -1,0 +1,63 @@
+import "../cli/InspectPcm.wang" as Inspect;
+
+fn Manifest() -> string {
+    return r#"{"format":"WangTtsBatch1","maxJobPcmBytes":6400,"maxBatchPcmBytes":6400,"voice":{"id":"hero","revision":"r1","provenance":"SyntheticDesign","locale":"zh-CN","timbre":"Bright"},"jobs":[{"id":"one","voiceId":"hero","voiceRevision":"r1","text":"测试","emotion":"Happy","ratePermille":1000,"pitchCents":0,"seed":42,"sampleRate":16000,"channels":1,"maxDurationMs":100}]}"#;
+}
+fn Number(doc: json,key: string) -> int64 { return Json.AsI64(Json.Get(doc,key)); }
+fn Value(doc: json,key: string) -> string { return Json.AsString(Json.Get(doc,key)); }
+fn Refused(doc: json,code: string) {
+    Assert(!Json.AsBool(Json.Get(doc,"ok")));
+    AssertEq(Value(doc,"format"),"WangTtsPcmInspection1");
+    AssertEq(Value(doc,"code"),code);
+    AssertEq(Value(doc,"jobId"),""); AssertEq(Value(doc,"conditionSha256"),""); AssertEq(Value(doc,"pcmSha256"),"");
+    AssertEq(Number(doc,"pcmBytes"),0); AssertEq(Number(doc,"maxPcmBytes"),0);
+    AssertEq(Json.Type(Json.Get(doc,"metrics")),"null");
+}
+@Test
+fn ExactMonoSignedQ31Evidence() {
+    const pcm = Crypto.HexDecodeBytes("00000000000000400000008000000000");
+    const r = Inspect.InspectPcm(Manifest().AsBytes(),"one",pcm,0);
+    Assert(Json.AsBool(Json.Get(r,"ok")));
+    AssertEq(Value(r,"jobId"),"one");
+    AssertEq(Value(r,"conditionSha256"),"c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052");
+    AssertEq(Value(r,"pcmSha256"),"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b");
+    AssertEq(Number(r,"pcmBytes"),16); AssertEq(Number(r,"maxPcmBytes"),6400);
+    const m = Json.Get(r,"metrics");
+    AssertEq(Number(m,"sampleRate"),16000); AssertEq(Number(m,"channels"),1);
+    AssertEq(Number(m,"frames"),4); AssertEq(Number(m,"samples"),4); AssertEq(Number(m,"durationUsFloor"),250);
+    AssertEq(Number(m,"silentFrames"),2); AssertEq(Number(m,"leadingSilentFrames"),1);
+    AssertEq(Number(m,"trailingSilentFrames"),1); AssertEq(Number(m,"longestSilentFrames"),1);
+    AssertEq(Number(m,"clippedSamples"),1); AssertEq(Number(m,"clippedFrames"),1);
+    AssertEq(Number(m,"peakAbsQ31"),2147483648);
+    AssertEq(Number(m,"meanSquareQ30Floor"),335544320); AssertEq(Number(m,"rmsQ15Floor"),18317);
+    AssertEq(pcm,Crypto.HexDecodeBytes("00000000000000400000008000000000"));
+    Assert(!Json.Has(r,"text")); Assert(!Json.Has(r,"timbre"));
+}
+@Test
+fn StereoAndInclusiveSilenceThreshold() {
+    const stereo = Manifest().Replace(r#""channels":1"#,r#""channels":2"#)
+        .Replace(r#""maxJobPcmBytes":6400"#,r#""maxJobPcmBytes":12800"#)
+        .Replace(r#""maxBatchPcmBytes":6400"#,r#""maxBatchPcmBytes":12800"#);
+    const pcm = Crypto.HexDecodeBytes("000000000000004000000000ffffff7f");
+    const r = Inspect.InspectPcm(stereo.AsBytes(),"one",pcm,1073741824);
+    Assert(Json.AsBool(Json.Get(r,"ok")));
+    const m = Json.Get(r,"metrics");
+    AssertEq(Number(m,"channels"),2); AssertEq(Number(m,"frames"),2); AssertEq(Number(m,"samples"),4);
+    AssertEq(Number(m,"silenceAbsQ31"),1073741824); AssertEq(Number(m,"silentFrames"),1);
+    AssertEq(Number(m,"leadingSilentFrames"),1); AssertEq(Number(m,"trailingSilentFrames"),0);
+    AssertEq(Number(m,"clippedSamples"),1); AssertEq(Number(m,"clippedFrames"),1);
+    AssertEq(Number(m,"peakAbsQ31"),2147483647);
+    AssertEq(Number(r,"maxPcmBytes"),12800);
+}
+@Test
+fn IdentityGeometryAndBoundsRefuseWithoutPartialEvidence() {
+    const manifest = Manifest().AsBytes();
+    const pcm = Bytes.New(4);
+    Refused(Inspect.InspectPcm(manifest,"unknown",pcm,0),"JobNotFound");
+    Refused(Inspect.InspectPcm(manifest,"one",pcm,-1),"InvalidSilenceThreshold");
+    Refused(Inspect.InspectPcm(manifest,"one",Bytes.New(0),0),"InvalidPcmExtent");
+    Refused(Inspect.InspectPcm(manifest,"one",Bytes.New(3),0),"InvalidPcmExtent");
+    Refused(Inspect.InspectPcm(manifest,"one",Bytes.New(6404),0),"InvalidPcmExtent");
+    Refused(Inspect.InspectPcm(manifest,"one",Bytes.New(1048577),0),"PcmInputLimit");
+    Refused(Inspect.InspectPcm(Manifest().Replace(r#""maxBatchPcmBytes":6400"#,r#""maxBatchPcmBytes":6399"#).AsBytes(),"one",pcm,0),"BatchPlan:BatchPcmBudget");
+}
