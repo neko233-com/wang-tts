@@ -1,0 +1,337 @@
+// Specialized sealed indexed byte-BPE loader and bounded rank merge for explicit
+// caller-NFC/pretokenized UTF-8 pieces. No Unicode normalization or regex here.
+import JsonWire;
+import Utf8;
+
+// Sealed key indexes. Slot zero denotes empty; nonzero is key row + 1.
+// Caller cannot forge/mutate backing storage or bypass exact admission.
+class KeyIndex {
+    private readonly Slots: bytes;
+    private readonly Keys: List<string>;
+    private readonly Values: List<int64>;
+}
+pub class IndexedByteBpeTable {
+    private readonly Ok: bool;
+    private readonly Code: string;
+    private readonly TokenIds: KeyIndex;
+    private readonly MergeRanks: KeyIndex;
+    private readonly VocabularyCount: int32;
+    private readonly MergeCount: int32;
+    private readonly TokenIdExclusive: int64;
+}
+pub class IndexedByteBpeResult {
+    Ok: bool;
+    Code: string;
+    TokenIds: List<int64>;
+    Work: int64;
+}
+class VocabularyResult {
+    Ok: bool;
+    Code: string;
+    TokenIds: KeyIndex;
+}
+class MergeResult {
+    Ok: bool;
+    Code: string;
+    Ranks: KeyIndex;
+}
+fn EmptyIndex() -> KeyIndex {
+    return new KeyIndex { Slots:Bytes.New(0), Keys:List.New(), Values:List.New() };
+}
+fn TableFailure(code: string) -> IndexedByteBpeTable {
+    return new IndexedByteBpeTable { Ok:false, Code:code, TokenIds:EmptyIndex(), MergeRanks:EmptyIndex(), VocabularyCount:0, MergeCount:0, TokenIdExclusive:0 };
+}
+fn VocabFailure(code: string) -> VocabularyResult {
+    return new VocabularyResult { Ok:false, Code:code, TokenIds:EmptyIndex() };
+}
+fn MergeFailure(code: string) -> MergeResult {
+    return new MergeResult { Ok:false, Code:code, Ranks:EmptyIndex() };
+}
+pub fn IndexedByteBpeOk(table: IndexedByteBpeTable) -> bool { return table.Ok; }
+pub fn IndexedByteBpeCode(table: IndexedByteBpeTable) -> string { return table.Code.AsBytes().AsString(); }
+pub fn IndexedByteBpeVocabularyCount(table: IndexedByteBpeTable) -> int32 { return table.VocabularyCount; }
+pub fn IndexedByteBpeMergeCount(table: IndexedByteBpeTable) -> int32 { return table.MergeCount; }
+pub fn IndexedByteBpeTokenIdExclusive(table: IndexedByteBpeTable) -> int64 { return table.TokenIdExclusive; }
+// Power-of-two slots at <= 1/2 load. This hash is only an index hint:
+// full string equality guards every hit. Signed 64-bit multiply is bounded.
+fn Capacity(entries: int32) -> int32 {
+    var cap=2;
+    while (cap<entries*2) { cap*=2; }
+    return cap;
+}
+fn Home(key: string,capacity: int32) -> int32 {
+    const data=key.AsBytes();
+    var hash:int64=2166136261;
+    for i in 0..data.Len() { hash=(hash*16777619+(data[i] as int64)+1)%4294967291; }
+    hash=(hash+(hash/65536)*2246822519)%4294967291;
+    hash=(hash*1597334677)%4294967291;
+    return (hash%(capacity as int64)) as int32;
+}
+fn Row(slots: bytes,slot: int32) -> int32 {
+    const p=slot*3;
+    return (slots[p] as int32)+(slots[p+1] as int32)*256+(slots[p+2] as int32)*65536;
+}
+// A missing key beyond the bound cannot have been inserted beyond it.
+// Return -1 on exhaustion; insertion always refuses that condition.
+fn Probe(slots: bytes,keys: List<string>,key: string) -> int32 {
+    const cap=slots.Len()/3;
+    if (cap<2) { return -1; }
+    var slot=Home(key,cap);
+    var count=0;
+    while (count<256 && count<cap) {
+        const row=Row(slots,slot);
+        if (row==0 || keys.Get(row-1)==key) { return slot; }
+        slot=(slot+1)%cap; count+=1;
+    }
+    return -1;
+}
+fn Lookup(index: KeyIndex,key: string) -> int64 {
+    const slot=Probe(index.Slots,index.Keys,key);
+    if (slot<0) { return -1; }
+    const row=Row(index.Slots,slot);
+    if (row==0) { return -1; }
+    return index.Values.Get(row-1);
+}
+fn EncodeFailure(code: string) -> IndexedByteBpeResult {
+    return new IndexedByteBpeResult { Ok:false, Code:code, TokenIds:List.New(), Work:0 };
+}
+fn ValidDigest(value: string) -> bool {
+    if (value.Len()!=64) { return false; }
+    const data=value.AsBytes();
+    if (data.Len()!=64) { return false; }
+    for i in 0..64 {
+        const c=data[i];
+        if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }
+    }
+    return true;
+}
+fn RawDigest(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes();
+    const encoded=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { encoded[i*2]=digits[data[i]/16]; encoded[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(encoded.AsString());
+}
+// GPT2 byte-alphabet bijection: original visible ranges plus absent bytes
+// mapped in ascending order to scalar 256..323.
+fn ByteSymbol(value: int32) -> string {
+    if (value<0 || value>255) { return ""; }
+    var point=value;
+    if (value<=32) { point=256+value; }
+    else if (value>=127 && value<=160) { point=289+value-127; }
+    else if (value==173) { point=323; }
+    return Utf8.encode(point).AsString();
+}
+fn AlphabetToken(value: string) -> bool {
+    const data=value.AsBytes();
+    if (data.Len()<1 || data.Len()>4096) { return false; }
+    var offset=0;
+    while (offset<data.Len()) {
+        const scalar=Utf8.read(data,offset);
+        if (scalar.size<1) { return false; }
+        const p=scalar.point;
+        if (!((p>=33 && p<=126) || (p>=161 && p<=172) || (p>=174 && p<=323))) { return false; }
+        offset+=scalar.size;
+    }
+    return true;
+}
+fn Space(value: int32) -> bool { return value==32 || value==9 || value==10 || value==13; }
+fn SkipSpace(data: bytes,index: int32) -> int32 {
+    var p=index;
+    while (p<data.Len() && Space(data[p])) { p+=1; }
+    return p;
+}
+// Quoted token lexical extent only. JsonWire then validates exact escape,
+// Unicode and decoded bounds independently, no object-wide JSON tree.
+fn QuotedEnd(data: bytes,index: int32) -> int32 {
+    if (index>=data.Len() || data[index]!=34) { return -1; }
+    var p=index+1;
+    while (p<data.Len() && p-index<=24577) {
+        const b=data[p];
+        if (b==34) { return p+1; }
+        if (b<32) { return -1; }
+        if (b==92) {
+            p+=1;
+            if (p>=data.Len() || data[p]<32) { return -1; }
+        }
+        p+=1;
+    }
+    return -1;
+}
+// Flat vocab object only, own duplicate key/ID checks. Integer lexical parser
+// rejects fraction/exponent/negative IDs, and no generic 4096-key cap.
+fn ParseVocabulary(data: bytes,maxEntries: int32,idExclusive: int64) -> VocabularyResult {
+    if (!Utf8.valid(data)) { return VocabFailure("VocabularyUtf8"); }
+    const slots=Bytes.New(Capacity(maxEntries)*3);
+    const keys: List<string> = List.New();
+    const values: List<int64> = List.New();
+    const ids=Bytes.New(idExclusive as int32);
+    var p=SkipSpace(data,0);
+    if (p>=data.Len() || data[p]!=123) { return VocabFailure("VocabularyObject"); }
+    p=SkipSpace(data,p+1);
+    if (p>=data.Len() || data[p]==125) { return VocabFailure("VocabularyEmpty"); }
+    while (p<data.Len()) {
+        if (keys.Len()>=maxEntries) { return VocabFailure("VocabularyEntryBudget"); }
+        const end=QuotedEnd(data,p);
+        if (end<0) { return VocabFailure("VocabularyKey"); }
+        const key=JsonWire.decode_string_window(data,p,end-p,24578,4096);
+        if (!key.ok) { return VocabFailure("VocabularyKey"); }
+        const name=key.data.AsString();
+        if (!AlphabetToken(name)) { return VocabFailure("VocabularyToken"); }
+        const slot=Probe(slots,keys,name);
+        if (slot<0) { return VocabFailure("VocabularyProbeBudget"); }
+        if (Row(slots,slot)!=0) { return VocabFailure("VocabularyToken"); }
+        p=SkipSpace(data,end);
+        if (p>=data.Len() || data[p]!=58) { return VocabFailure("VocabularyColon"); }
+        p=SkipSpace(data,p+1);
+        if (p>=data.Len() || data[p]==45) { return VocabFailure("VocabularyId"); }
+        const start=p;
+        while (p<data.Len() && data[p]>=48 && data[p]<=57) { p+=1; }
+        const parsed=JsonWire.read_i64_window(data,start,p-start);
+        if (!parsed.ok || parsed.value<0 || parsed.value>=idExclusive || ids[parsed.value as int32]!=0) { return VocabFailure("VocabularyId"); }
+        keys.Push(name); values.Push(parsed.value);
+        ids[parsed.value as int32]=1;
+        const row=keys.Len(); const pslot=slot*3;
+        slots[pslot]=(row%256);
+        slots[pslot+1]=((row/256)%256);
+        slots[pslot+2]=((row/65536)%256);
+        p=SkipSpace(data,p);
+        if (p>=data.Len()) { return VocabFailure("VocabularyObject"); }
+        if (data[p]==125) {
+            p=SkipSpace(data,p+1);
+            if (p!=data.Len()) { return VocabFailure("VocabularyTrailing"); }
+            const index=new KeyIndex { Slots:slots, Keys:keys, Values:values };
+            for i in 0..256 { if (Lookup(index,ByteSymbol(i))<0) { return VocabFailure("MissingByteSymbol"); } }
+            return new VocabularyResult { Ok:true, Code:"", TokenIds:index };
+        }
+        if (data[p]!=44) { return VocabFailure("VocabularyComma"); }
+        p=SkipSpace(data,p+1);
+    }
+    return VocabFailure("VocabularyObject");
+}
+fn PairKey(left: string,right: string) -> string { return left+"\t"+right; }
+// Strict source-ordered two-token lines. LF/CRLF; only optional exact version
+// header in first line and no empty interior lines. Every merged token must
+// exist in the already validated byte-alphabet vocabulary.
+fn ParseMerges(data: bytes,tokens: KeyIndex,maxMerges: int32) -> MergeResult {
+    if (!Utf8.valid(data)) { return MergeFailure("MergesUtf8"); }
+    const slots=Bytes.New(Capacity(maxMerges)*3);
+    const keys: List<string> = List.New();
+    const values: List<int64> = List.New();
+    var p=0; var line=0;
+    while (p<data.Len()) {
+        const start=p;
+        while (p<data.Len() && data[p]!=10) { p+=1; }
+        var end=p;
+        if (end>start && data[end-1]==13 && p<data.Len()) { end-=1; }
+        if (end<=start || end-start>8193) { return MergeFailure("MergeLine"); }
+        const text=data.Slice(start,end).AsString();
+        if (!(line==0 && text=="#version: 0.2")) {
+            if (keys.Len()>=maxMerges) { return MergeFailure("MergeEntryBudget"); }
+            var separator: int32=-1;
+            for i in start..end {
+                if (data[i]==32) {
+                    if (separator>=0) { return MergeFailure("MergePair"); }
+                    separator=i;
+                } else if (data[i]==9 || data[i]==13) { return MergeFailure("MergePair"); }
+            }
+            if (separator<=start || separator>=end-1) { return MergeFailure("MergePair"); }
+            const left=data.Slice(start,separator).AsString();
+            const right=data.Slice(separator+1,end).AsString();
+            if (Lookup(tokens,left)<0 || Lookup(tokens,right)<0 || Lookup(tokens,left+right)<0) { return MergeFailure("MergeToken"); }
+            const key=PairKey(left,right);
+            const slot=Probe(slots,keys,key);
+            if (slot<0) { return MergeFailure("MergeProbeBudget"); }
+            if (Row(slots,slot)!=0) { return MergeFailure("DuplicateMerge"); }
+            values.Push(keys.Len() as int64); keys.Push(key);
+            const row=keys.Len(); const pslot=slot*3;
+            slots[pslot]=(row%256);
+            slots[pslot+1]=((row/256)%256);
+            slots[pslot+2]=((row/65536)%256);
+        }
+        line+=1;
+        if (p<data.Len()) { p+=1; }
+    }
+    return new MergeResult { Ok:true, Code:"", Ranks:new KeyIndex { Slots:slots, Keys:keys, Values:values } };
+}
+// Caller supplies exact raw byte digests. Bounded input and table entries;
+// no model artifacts fetched, no raw tokenizer config interpreted.
+pub fn LoadIndexedByteBpe(vocab: bytes,merges: bytes,expectedVocabSha256: string,expectedMergesSha256: string,
+    maxEntries: int32,maxMerges: int32,tokenIdExclusive: int64) -> IndexedByteBpeTable {
+    if (vocab.Len()<2 || vocab.Len()>8388608 || merges.Len()>8388608 || maxEntries<256 || maxEntries>262144 ||
+        maxMerges<0 || maxMerges>262144 || tokenIdExclusive<256 || tokenIdExclusive>1048576 ||
+        !ValidDigest(expectedVocabSha256) || !ValidDigest(expectedMergesSha256)) { return TableFailure("InvalidTableExpectation"); }
+    if (RawDigest(vocab)!=expectedVocabSha256 || RawDigest(merges)!=expectedMergesSha256) { return TableFailure("TableIdentityMismatch"); }
+    const parsed=ParseVocabulary(vocab,maxEntries,tokenIdExclusive);
+    if (!parsed.Ok) { return TableFailure(parsed.Code); }
+    const ranked=ParseMerges(merges,parsed.TokenIds,maxMerges);
+    if (!ranked.Ok) { return TableFailure(ranked.Code); }
+    return new IndexedByteBpeTable { Ok:true, Code:"", TokenIds:parsed.TokenIds, MergeRanks:ranked.Ranks,
+        VocabularyCount:parsed.TokenIds.Keys.Len(), MergeCount:ranked.Ranks.Keys.Len(), TokenIdExclusive:tokenIdExclusive };
+}
+// Reference rank merge: find globally earliest pair rank, merge all
+// non-overlapping occurrences left-to-right, then recompute. Caller pieces
+// are independent; never merge across boundaries. Work counts pair checks
+// and visited merge symbols under an explicit bound.
+fn EncodePiece(table: IndexedByteBpeTable,data: bytes,workCap: int64,tokenCap: int32) -> IndexedByteBpeResult {
+    var symbols: List<string> = List.New();
+    for i in 0..data.Len() { symbols.Push(ByteSymbol(data[i] as int32)); }
+    var work: int64=0;
+    while (symbols.Len()>1) {
+        var found=false; var rank=0; var left=""; var right="";
+        for i in 0..(symbols.Len()-1) {
+            if (work>=workCap) { return EncodeFailure("WorkBudget"); }
+            work+=1;
+            const a=symbols.Get(i); const b=symbols.Get(i+1); const key=PairKey(a,b);
+            const candidate=Lookup(table.MergeRanks,key);
+            if (candidate>=0) {
+                if (candidate>=table.MergeCount) { return EncodeFailure("InvalidTableRank"); }
+                if (!found || candidate<rank) { found=true; rank=candidate as int32; left=a; right=b; }
+            }
+        }
+        if (!found) { break; }
+        const combined=left+right;
+        if (Lookup(table.TokenIds,combined)<0) { return EncodeFailure("MergeToken"); }
+        const next: List<string> = List.New();
+        var i=0;
+        while (i<symbols.Len()) {
+            if (work>=workCap) { return EncodeFailure("WorkBudget"); }
+            work+=1;
+            if (i+1<symbols.Len() && symbols.Get(i)==left && symbols.Get(i+1)==right) { next.Push(combined); i+=2; }
+            else { next.Push(symbols.Get(i)); i+=1; }
+        }
+        symbols=next;
+    }
+    if (symbols.Len()>tokenCap) { return EncodeFailure("TokenBudget"); }
+    const output: List<int64> = List.New();
+    for i in 0..symbols.Len() {
+        const symbol=symbols.Get(i);
+        const id=Lookup(table.TokenIds,symbol);
+        if (id<0) { return EncodeFailure("UnknownToken"); }
+        if (id>=table.TokenIdExclusive) { return EncodeFailure("InvalidTokenId"); }
+        output.Push(id);
+    }
+    return new IndexedByteBpeResult { Ok:true, Code:"", TokenIds:output, Work:work };
+}
+// NFC and exact Qwen2 Unicode pretokenization belong to the caller in this
+// foundation. No added-special-token interpretation, no implicit normalization.
+pub fn EncodeIndexedByteBpePieces(table: IndexedByteBpeTable,pieces: List<string>,maxPieceBytes: int32,maxTotalBytes: int32,maxTokens: int32,maxWork: int64) -> IndexedByteBpeResult {
+    if (!table.Ok || table.VocabularyCount<256 || table.VocabularyCount>262144 ||
+        table.MergeCount<0 || table.MergeCount>262144 || table.TokenIdExclusive<256 || table.TokenIdExclusive>1048576 ||
+        table.TokenIds.Keys.Len()!=table.VocabularyCount || table.MergeRanks.Keys.Len()!=table.MergeCount) { return EncodeFailure("InvalidTable"); }
+    if (pieces.Len()<1 || pieces.Len()>4096 || maxPieceBytes<1 || maxPieceBytes>4096 || maxTotalBytes<1 ||
+        maxTotalBytes>1048576 || maxTokens<1 || maxTokens>1048576 || maxWork<1 || maxWork>16777216) { return EncodeFailure("InvalidEncodeBudget"); }
+    const output: List<int64> = List.New(); var total=0; var work: int64=0;
+    for i in 0..pieces.Len() {
+        const piece=pieces.Get(i);
+        if (piece.Len()<1 || piece.Len()>maxPieceBytes) { return EncodeFailure("PieceByteBudget"); }
+        const data=piece.AsBytes();
+        if (data.Len()<1 || data.Len()>maxPieceBytes || !Utf8.valid(data)) { return EncodeFailure("PieceByteBudget"); }
+        if (data.Len()>maxTotalBytes-total) { return EncodeFailure("TotalByteBudget"); }
+        total+=data.Len();
+        const encoded=EncodePiece(table,data,maxWork-work,maxTokens-output.Len());
+        if (!encoded.Ok) { return EncodeFailure(encoded.Code); }
+        work+=encoded.Work;
+        for j in 0..encoded.TokenIds.Len() { output.Push(encoded.TokenIds.Get(j)); }
+    }
+    return new IndexedByteBpeResult { Ok:true, Code:"", TokenIds:output, Work:work };
+}
