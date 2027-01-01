@@ -1,0 +1,63 @@
+import "../src/DecoderStack.wang" as Stack;
+import "../src/TransformerBlock.wang" as Block;
+import "../src/Tensor.wang" as Tensor;
+fn Pair(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+fn Matrix(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result = Pair(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Six(a: float64,b: float64,c: float64,d: float64,e: float64,f: float64) -> List<float64> {
+    const result = Matrix(a,b,c,d); result.Push(e); result.Push(f); return result;
+}
+fn Identity() -> List<float64> { return Matrix(1.0,0.0,0.0,1.0); }
+fn Layer(second: bool) -> Block.BlockWeights {
+    if (second) {
+        return new Block.BlockWeights { InputNormScale: Pair(1.0,1.0), Query: Identity(), Key: Identity(), Value: Identity(), AttentionOutput: Matrix(0.5,0.0,0.0,0.5), PostNormScale: Pair(1.0,1.0), Gate: Matrix(0.0,0.0,0.0,0.0), Up: Identity(), Down: Identity() };
+    }
+    return new Block.BlockWeights { InputNormScale: Pair(1.0,1.0), Query: Identity(), Key: Identity(), Value: Identity(), AttentionOutput: Identity(), PostNormScale: Pair(1.0,1.0), Gate: Identity(), Up: Identity(), Down: Identity() };
+}
+fn Geometry() -> Stack.DecoderGeometry {
+    return new Stack.DecoderGeometry { Vocabulary: 3, Hidden: 2, KeyFeatures: 2, ValueFeatures: 2, FeedForward: 2, RotaryFeatures: 2, RotaryLayout: "SplitHalf", Epsilon: 0.5 };
+}
+fn Run(layers: List<Block.BlockWeights>, maxElements: int64, maxWork: int64, badToken: bool) -> Tensor.TensorResult {
+    const ids: List<int64> = List.New(); ids.Push(0);
+    if (badToken) { ids.Push(3); } else { ids.Push(1); }
+    return Stack.RunDecoderStack(ids,Six(0.5,1.0,1.5,-0.5,0.0,0.0),layers,Pair(1.0,2.0),Six(1.0,0.0,0.0,1.0,1.0,-1.0),Pair(1.0,0.0),Pair(0.0,1.0),Geometry(),maxElements,maxWork);
+}
+fn Close(value: float64,expected: float64) {
+    Assert(value > expected-0.000000003 && value < expected+0.000000003);
+}
+fn Refused(result: Tensor.TensorResult,code: string) {
+    Assert(!result.Ok); AssertEq(result.Code,code); AssertEq(result.Rows,0); AssertEq(result.Columns,0); AssertEq(result.Values.Len(),0);
+}
+@Test
+fn TwoLayerIndependentOracle() {
+    const layers: List<Block.BlockWeights> = List.New(); layers.Push(Layer(false)); layers.Push(Layer(true));
+    const actual = Run(layers,244,148,false);
+    Assert(actual.Ok); AssertEq(actual.Rows,2); AssertEq(actual.Columns,3); AssertEq(actual.Values.Len(),6);
+    Close(actual.Values.Get(0),0.5100015073473891); Close(actual.Values.Get(1),2.5403835724713653);
+    Close(actual.Values.Get(2),-2.030382065123976); Close(actual.Values.Get(3),1.374061442849964);
+    Close(actual.Values.Get(4),0.017589342829230272); Close(actual.Values.Get(5),1.3564721000207338);
+    const reverse: List<Block.BlockWeights> = List.New(); reverse.Push(Layer(true)); reverse.Push(Layer(false));
+    const changed = Run(reverse,244,148,false); Assert(changed.Ok);
+    Close(changed.Values.Get(0),0.5233388196673456); Close(changed.Values.Get(5),1.3692036308086952);
+}
+@Test
+fn WholeGraphBudgetsAndMissingLayer() {
+    const layers: List<Block.BlockWeights> = List.New(); layers.Push(Layer(false)); layers.Push(Layer(true));
+    Refused(Run(layers,243,148,false),"ElementBudget");
+    Refused(Run(layers,244,147,false),"WorkBudget");
+    Refused(Run(layers,244,148,true),"Embedding:InvalidToken");
+    const empty: List<Block.BlockWeights> = List.New();
+    Refused(Run(empty,244,148,false),"InvalidGeometryOrBudget");
+}
+@Test
+fn LateExtentAndNumericFailureAtomic() {
+    const layers: List<Block.BlockWeights> = List.New(); layers.Push(Layer(false));
+    const bad = Layer(true); bad.Down.Push(1.0); layers.Push(bad);
+    Refused(Run(layers,244,148,false),"InvalidLayerExtent:1");
+    const numeric: List<Block.BlockWeights> = List.New(); numeric.Push(Layer(false));
+    const broken = Layer(true); broken.Down.Set(0,1000000000001.0); numeric.Push(broken);
+    Refused(Run(numeric,244,148,false),"Layer:1:Down:InvalidValue");
+}

@@ -1,0 +1,28 @@
+import "../src/Lib.wang" as WangTts;
+import "../src/TransformerBlock.wang" as Block;
+import "../src/DecoderStack.wang" as Decoder;
+fn One(a: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); return result;
+}
+fn Pair(a: float64,b: float64) -> List<float64> {
+    const result=One(a); result.Push(b); return result;
+}
+fn Matrix(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result=Pair(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Identity() -> List<float64> { return Matrix(1.0,0.0,0.0,1.0); }
+@Test
+fn DecoderStackPackageEntry() {
+    const layers: List<Block.BlockWeights> = List.New();
+    layers.Push(new Block.BlockWeights { InputNormScale: Pair(1.0,1.0), Query: Identity(), Key: Identity(), Value: Identity(), AttentionOutput: Matrix(0.0,0.0,0.0,0.0), PostNormScale: Pair(1.0,1.0), Gate: Matrix(0.0,0.0,0.0,0.0), Up: Identity(), Down: Identity() });
+    layers.Push(new Block.BlockWeights { InputNormScale: Pair(1.0,1.0), Query: Identity(), Key: Identity(), Value: Identity(), AttentionOutput: Matrix(0.0,0.0,0.0,0.0), PostNormScale: Pair(1.0,1.0), Gate: Identity(), Up: Identity(), Down: Identity() });
+    const geometry = new Decoder.DecoderGeometry { Vocabulary: 2, Hidden: 2, KeyFeatures: 2, ValueFeatures: 2, FeedForward: 2, RotaryFeatures: 2, RotaryLayout: "SplitHalf", Epsilon: 0.5 };
+    const ids: List<int64> = List.New(); ids.Push(1);
+    const embedding = Matrix(0.0,0.0,3.0,4.0);
+    const result = WangTts.RunDecoderStack(ids,embedding,layers,Pair(1.0,2.0),Identity(),One(1.0),One(0.0),geometry,157,68);
+    Assert(result.Ok); AssertEq(result.Rows,1); AssertEq(result.Columns,2);
+    Assert(result.Values.Get(0)>0.805425554 && result.Values.Get(0)<0.805425561);
+    Assert(result.Values.Get(1)>2.278417734 && result.Values.Get(1)<2.278417741);
+    const denied = WangTts.RunDecoderStack(ids,embedding,layers,Pair(1.0,2.0),Identity(),One(1.0),One(0.0),geometry,156,68);
+    AssertEq(denied.Code,"ElementBudget"); AssertEq(denied.Values.Len(),0);
+}

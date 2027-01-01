@@ -1,0 +1,76 @@
+// Typed CPU decoder reference: caller token IDs and ordered caller-owned layers.
+// No model IO, tokenizer, cache, generation/sampling or speech synthesis.
+import "./Tensor.wang" as Tensor;
+import "./TransformerBlock.wang" as TransformerBlock;
+
+pub class DecoderGeometry {
+    Vocabulary: int32;
+    Hidden: int32;
+    KeyFeatures: int32;
+    ValueFeatures: int32;
+    FeedForward: int32;
+    RotaryFeatures: int32;
+    RotaryLayout: string;
+    Epsilon: float64;
+}
+fn Failure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok: false, Code: code, Rows: 0, Columns: 0, Values: List.New() };
+}
+fn BlockExtent(weights: TransformerBlock.BlockWeights,h: int64,d: int64,v: int64,f: int64) -> bool {
+    return weights.InputNormScale.Len() as int64 == h && weights.PostNormScale.Len() as int64 == h &&
+        weights.Query.Len() as int64 == d*h && weights.Key.Len() as int64 == d*h &&
+        weights.Value.Len() as int64 == v*h && weights.AttentionOutput.Len() as int64 == h*v &&
+        weights.Gate.Len() as int64 == f*h && weights.Up.Len() as int64 == f*h && weights.Down.Len() as int64 == h*f;
+}
+// Always causal. Uniform layer geometry and shared explicit phase tables.
+// Aggregate budget is conservative, counts every layer's full logical extent
+// (including duplicated input/phases), not a peak RSS estimate.
+pub fn RunDecoderStack(tokenIds: List<int64>, embedding: List<float64>, layers: List<TransformerBlock.BlockWeights>, finalScale: List<float64>, vocabularyWeights: List<float64>, cosine: List<float64>, sine: List<float64>, geometry: DecoderGeometry, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    const rows = tokenIds.Len();
+    const depth = layers.Len();
+    if (rows < 1 || rows > 4096 || depth < 1 || depth > 128 ||
+        geometry.Vocabulary < 1 || geometry.Vocabulary > 4096 || geometry.Hidden < 1 || geometry.Hidden > 4096 ||
+        geometry.KeyFeatures < 2 || geometry.KeyFeatures > 4096 || geometry.ValueFeatures < 1 || geometry.ValueFeatures > 4096 ||
+        geometry.FeedForward < 1 || geometry.FeedForward > 4096 || geometry.RotaryFeatures < 2 ||
+        geometry.RotaryFeatures > geometry.KeyFeatures || geometry.RotaryFeatures % 2 != 0 ||
+        (geometry.RotaryLayout != "Interleaved" && geometry.RotaryLayout != "SplitHalf") ||
+        geometry.Epsilon != geometry.Epsilon || !(geometry.Epsilon >= 0.000000000001 && geometry.Epsilon <= 1.0) ||
+        maxElements < 1 || maxElements > 1048576 || maxMultiplyAdds < 1 || maxMultiplyAdds > 16777216) {
+        return Failure("InvalidGeometryOrBudget");
+    }
+    const n = rows as int64; const h = geometry.Hidden as int64;
+    const d = geometry.KeyFeatures as int64; const v = geometry.ValueFeatures as int64;
+    const f = geometry.FeedForward as int64; const k = geometry.Vocabulary as int64;
+    const phase = n*(geometry.RotaryFeatures as int64/2);
+    const w = 2*h+2*h*d+2*h*v+3*h*f;
+    const blockElements = w+7*n*h+4*n*d+2*n*v+3*n*f+n+2*phase;
+    // Gather (KH+NH+N), final RMS (2NH+H), logits (NH+KH+NK).
+    // Depth references also count, although not scalar tensor elements.
+    const aggregate = depth as int64*(blockElements+1)+2*k*h+4*n*h+n+h+n*k;
+    if (aggregate > maxElements) { return Failure("ElementBudget"); }
+    const blockWork = n*(2*h*d+2*h*v+3*h*f)+(n*(n+1)/2)*(d+v);
+    const graphWork = depth as int64*blockWork+n*k*h;
+    if (graphWork > maxMultiplyAdds) { return Failure("WorkBudget"); }
+    if (embedding.Len() as int64 != k*h || vocabularyWeights.Len() as int64 != k*h || finalScale.Len() as int64 != h ||
+        cosine.Len() as int64 != phase || sine.Len() as int64 != phase) { return Failure("InvalidExtent"); }
+    var index: int32 = 0;
+    while (index < depth) {
+        if (!BlockExtent(layers.Get(index),h,d,v,f)) { return Failure("InvalidLayerExtent:"+ToString(index)); }
+        index += 1;
+    }
+    var current = Tensor.Gather(embedding,tokenIds,geometry.Vocabulary,geometry.Hidden,maxElements);
+    if (!current.Ok) { return Failure("Embedding:"+current.Code); }
+    index = 0;
+    while (index < depth) {
+        const next = TransformerBlock.RunBlock(current.Values,layers.Get(index),cosine,sine,rows,geometry.Hidden,geometry.KeyFeatures,geometry.ValueFeatures,geometry.FeedForward,geometry.RotaryFeatures,geometry.RotaryLayout,true,geometry.Epsilon,maxElements,maxMultiplyAdds);
+        if (!next.Ok) { return Failure("Layer:"+ToString(index)+":"+next.Code); }
+        current = next;
+        index += 1;
+    }
+    const normalized = Tensor.RmsNorm(current.Values,finalScale,rows,geometry.Hidden,geometry.Epsilon,maxElements);
+    if (!normalized.Ok) { return Failure("FinalNorm:"+normalized.Code); }
+    const noBias: List<float64> = List.New();
+    const logits = Tensor.Dense(normalized.Values,vocabularyWeights,noBias,rows,geometry.Hidden,geometry.Vocabulary,maxElements,maxMultiplyAdds);
+    if (!logits.Ok) { return Failure("Logits:"+logits.Code); }
+    return logits;
+}
