@@ -1,0 +1,212 @@
+// Bind objective local PCM evidence to caller-reported model artifact
+// identities. No model execution, semantic label trust, or provider authority.
+import FileSystem;
+import JsonWire;
+import "./InspectPcm.wang" as Inspection;
+import "../src/Lib.wang" as Tts;
+
+fn S(value: json,key: string) -> string { return Json.AsString(Json.Get(value,key)); }
+fn N(value: json,key: string) -> int64 { return Json.AsI64(Json.Get(value,key)); }
+fn HasString(value: json,key: string) -> bool { return Json.Type(Json.Get(value,key)) == "string"; }
+fn HasInt(value: json,key: string) -> bool { return Json.Type(Json.Get(value,key)) == "int"; }
+pub fn ValidTask(task: string) -> bool {
+    return task == "SpeechToText" || task == "Emotion" || task == "AudioEvent" || task == "VoiceStyleSimilarity";
+}
+pub fn ValidDigest(value: string) -> bool {
+    if (value.Len() != 64) { return false; }
+    const b = value.AsBytes();
+    if (b.Len() != 64) { return false; }
+    for i in 0..64 {
+        const c = b[i];
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { return false; }
+    }
+    return true;
+}
+fn ValidId(value: string) -> bool {
+    if (value == "." || value == ".." || value.Len() < 1 || value.Len() > 96) { return false; }
+    const b = value.AsBytes();
+    if (b.Len() < 1 || b.Len() > 96) { return false; }
+    for i in 0..b.Len() {
+        const c = b[i];
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 45 || c == 95 || c == 46)) { return false; }
+    }
+    return true;
+}
+fn RawDigest(data: bytes) -> string {
+    // Only bounded admitted original bytes; no lossy PCM/artifact conversion.
+    const digits = "0123456789abcdef".AsBytes();
+    const hex = Bytes.New(data.Len()*2);
+    for i in 0..data.Len() {
+        const value = data[i];
+        hex.Set(i*2,digits[value/16]);
+        hex.Set(i*2+1,digits[value%16]);
+    }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn Refusal(code: string) -> json {
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsEvaluation1"));
+    Json.Put(r,"ok",Json.FromBool(false)); Json.Put(r,"code",Json.FromString(code));
+    Json.Put(r,"semanticVerdict",Json.FromString("Unknown"));
+    Json.Put(r,"independentModelExecuted",Json.FromBool(false));
+    Json.Put(r,"objective",Json.Null()); Json.Put(r,"reportedEvidence",Json.Null());
+    return r;
+}
+pub fn InputRefusal(code: string) -> json {
+    if (code == "ManifestReadFailed" || code == "DescriptorReadFailed" || code == "InvalidExpectedModel" ||
+        code == "UnsupportedExpectedTask" || code == "InvalidSilenceThreshold" || code == "ComparisonArgumentMismatch") {
+        return Refusal(code);
+    }
+    return Refusal("Usage");
+}
+class ParsedReport {
+    Ok: bool; Code: string; Task: string; ModelId: string; ModelRevision: string;
+    ModelArtifactSha256: string; InputPcmSha256: string; ComparisonPcmSha256: string;
+    OutputArtifactSha256: string; DescriptorSha256: string;
+    Frames: int64; SampleRate: int32; Channels: int32;
+}
+fn DenyReport(code: string) -> ParsedReport {
+    return new ParsedReport { Ok: false, Code: code, Task: "", ModelId: "", ModelRevision: "",
+        ModelArtifactSha256: "", InputPcmSha256: "", ComparisonPcmSha256: "", OutputArtifactSha256: "",
+        DescriptorSha256: "", Frames: 0, SampleRate: 0, Channels: 0 };
+}
+fn ParseReport(data: bytes,expectedTask: string,expectedModel: string) -> ParsedReport {
+    if (!ValidTask(expectedTask)) { return DenyReport("UnsupportedExpectedTask"); }
+    if (!ValidDigest(expectedModel)) { return DenyReport("InvalidExpectedModel"); }
+    if (data.Len() < 1 || data.Len() > 16384) { return DenyReport("DescriptorSize"); }
+    const scan = JsonWire.scan_unique_keys_window(data,0,data.Len(),16384,2,128,16);
+    if (!scan.ok) { return DenyReport("InvalidDescriptorJson"); }
+    for i in 0..scan.tokens.Len() {
+        const token = scan.tokens.Get(i);
+        if (token.kind == "number" && !JsonWire.read_i64_window(scan.data,token.start,token.end-token.start).ok) {
+            return DenyReport("InvalidDescriptorInteger");
+        }
+    }
+    const doc = Json.Parse(scan.data.AsString());
+    if (Json.Type(doc) != "object" || Json.Len(doc) != 11 ||
+        !HasString(doc,"format") || !HasString(doc,"task") || !HasString(doc,"modelId") ||
+        !HasString(doc,"modelRevision") || !HasString(doc,"modelArtifactSha256") ||
+        !HasString(doc,"inputPcmSha256") || !HasString(doc,"comparisonPcmSha256") ||
+        !HasString(doc,"outputArtifactSha256") || !HasInt(doc,"frames") ||
+        !HasInt(doc,"sampleRate") || !HasInt(doc,"channels")) {
+        return DenyReport("DescriptorShape");
+    }
+    if (S(doc,"format") != "WangAudioModelResult1") { return DenyReport("InvalidModelResultFormat"); }
+    if (S(doc,"task") != expectedTask) { return DenyReport("TaskMismatch"); }
+    if (!ValidId(S(doc,"modelId")) || !ValidId(S(doc,"modelRevision"))) { return DenyReport("InvalidModelIdentity"); }
+    if (!ValidDigest(S(doc,"modelArtifactSha256")) || S(doc,"modelArtifactSha256") != expectedModel) {
+        return DenyReport("ModelArtifactMismatch");
+    }
+    if (!ValidDigest(S(doc,"inputPcmSha256")) || !ValidDigest(S(doc,"outputArtifactSha256"))) {
+        return DenyReport("InvalidArtifactDigest");
+    }
+    const comparison = S(doc,"comparisonPcmSha256");
+    if (expectedTask == "VoiceStyleSimilarity") {
+        if (!ValidDigest(comparison)) { return DenyReport("InvalidComparisonDigest"); }
+    } else if (comparison != "") { return DenyReport("UnexpectedComparisonDigest"); }
+    const frames = N(doc,"frames"); const rate = N(doc,"sampleRate"); const channels = N(doc,"channels");
+    if (rate < 8000 || rate > 192000 || channels < 1 || channels > 2 ||
+        frames < 1 || frames > 1048576/(channels*4)) { return DenyReport("InvalidAudioGeometry"); }
+    return new ParsedReport { Ok: true, Code: "", Task: expectedTask,
+        ModelId: S(doc,"modelId"), ModelRevision: S(doc,"modelRevision"),
+        ModelArtifactSha256: expectedModel, InputPcmSha256: S(doc,"inputPcmSha256"),
+        ComparisonPcmSha256: comparison, OutputArtifactSha256: S(doc,"outputArtifactSha256"),
+        DescriptorSha256: RawDigest(scan.data), Frames: frames, SampleRate: rate as int32, Channels: channels as int32 };
+}
+fn MatchInput(report: ParsedReport,objective: json) -> string {
+    if (!Json.AsBool(Json.Get(objective,"ok"))) { return "Pcm:"+S(objective,"code"); }
+    if (S(objective,"format") != "WangTtsPcmInspection1" ||
+        S(objective,"pcmSha256") != report.InputPcmSha256 ||
+        N(objective,"metrics.frames") != report.Frames ||
+        N(objective,"metrics.sampleRate") != report.SampleRate as int64 ||
+        N(objective,"metrics.channels") != report.Channels as int64) { return "InputIdentityMismatch"; }
+    return "";
+}
+class ComparisonCheck { Ok: bool; Code: string; Sha256: string; Bytes: int64; }
+fn DenyComparison(code: string) -> ComparisonCheck {
+    return new ComparisonCheck { Ok: false, Code: code, Sha256: "", Bytes: 0 };
+}
+fn CheckComparison(report: ParsedReport,comparison: bytes) -> ComparisonCheck {
+    if (report.Task != "VoiceStyleSimilarity") {
+        if (comparison.Len() != 0) { return DenyComparison("UnexpectedComparison"); }
+        return new ComparisonCheck { Ok: true, Code: "", Sha256: "", Bytes: 0 };
+    }
+    // Raw comparison is interpreted under the same caller-declared Q31
+    // geometry. Frame count may differ; no actual speaker inference.
+    if (comparison.Len() < 1 || comparison.Len() > 1048576 ||
+        comparison.Len() % (report.Channels*4) != 0) { return DenyComparison("InvalidComparisonExtent"); }
+    const sha = RawDigest(comparison);
+    if (sha != report.ComparisonPcmSha256) { return DenyComparison("ComparisonIdentityMismatch"); }
+    return new ComparisonCheck { Ok: true, Code: "", Sha256: sha, Bytes: comparison.Len() as int64 };
+}
+fn Finish(report: ParsedReport,objective: json,output: bytes,comparison: ComparisonCheck) -> json {
+    if (output.Len() < 1 || output.Len() > 1048576) { return Refusal("OutputArtifactSize"); }
+    const outputSha = RawDigest(output);
+    if (outputSha != report.OutputArtifactSha256) { return Refusal("OutputArtifactMismatch"); }
+    const descriptor = Tts.NewAudioModelResultManifest(report.Task,report.ModelId,report.ModelRevision,
+        report.ModelArtifactSha256,report.InputPcmSha256,report.ComparisonPcmSha256,
+        report.OutputArtifactSha256,report.Frames,report.SampleRate,report.Channels);
+    const error = Tts.ValidateAudioModelResultManifest(descriptor,S(objective,"pcmSha256"),comparison.Sha256,
+        N(objective,"metrics.frames"),N(objective,"metrics.sampleRate") as int32,N(objective,"metrics.channels") as int32);
+    if (error != "") { return Refusal(error); }
+    const evidence = Json.Object();
+    Json.Put(evidence,"status",Json.FromString("CallerReportedArtifactsBound"));
+    Json.Put(evidence,"task",Json.FromString(report.Task));
+    Json.Put(evidence,"modelId",Json.FromString(report.ModelId));
+    Json.Put(evidence,"modelRevision",Json.FromString(report.ModelRevision));
+    Json.Put(evidence,"modelArtifactSha256",Json.FromString(report.ModelArtifactSha256));
+    Json.Put(evidence,"descriptorSha256",Json.FromString(report.DescriptorSha256));
+    Json.Put(evidence,"inputPcmSha256",Json.FromString(report.InputPcmSha256));
+    Json.Put(evidence,"comparisonPcmSha256",Json.FromString(comparison.Sha256));
+    Json.Put(evidence,"comparisonPcmBytes",Json.FromI64(comparison.Bytes));
+    Json.Put(evidence,"outputArtifactSha256",Json.FromString(outputSha));
+    Json.Put(evidence,"outputArtifactBytes",Json.FromI64(output.Len()));
+
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsEvaluation1"));
+    Json.Put(r,"ok",Json.FromBool(true)); Json.Put(r,"code",Json.FromString(""));
+    Json.Put(r,"semanticVerdict",Json.FromString("Unknown"));
+    Json.Put(r,"independentModelExecuted",Json.FromBool(false));
+    Json.Put(r,"objective",objective); Json.Put(r,"reportedEvidence",evidence);
+    return r;
+}
+// Pure bounded bytes: output artifact contents remain opaque.
+pub fn Evaluate(manifest: bytes,jobId: string,pcm: bytes,threshold: int64,descriptor: bytes,
+    expectedTask: string,expectedModel: string,output: bytes,comparison: bytes) -> json {
+    const report = ParseReport(descriptor,expectedTask,expectedModel);
+    if (!report.Ok) { return Refusal(report.Code); }
+    const objective = Inspection.InspectPcm(manifest,jobId,pcm,threshold);
+    const inputError = MatchInput(report,objective);
+    if (inputError != "") { return Refusal(inputError); }
+    const checked = CheckComparison(report,comparison);
+    if (!checked.Ok) { return Refusal(checked.Code); }
+    return Finish(report,objective,output,checked);
+}
+// Explicit independently supplied caller paths; never interpret descriptor
+// payload or arbitrary path. Preflight model expectation and input first.
+pub fn EvaluateFiles(manifest: bytes,jobId: string,pcmPath: string,threshold: int64,descriptor: bytes,
+    expectedTask: string,expectedModel: string,outputPath: string,comparisonPath: string,hasComparison: bool) -> json {
+    const report = ParseReport(descriptor,expectedTask,expectedModel);
+    if (!report.Ok) { return Refusal(report.Code); }
+    if (hasComparison != (report.Task == "VoiceStyleSimilarity")) { return Refusal("ComparisonArgumentMismatch"); }
+    const objective = Inspection.InspectPcmFile(manifest,jobId,pcmPath,threshold);
+    const inputError = MatchInput(report,objective);
+    if (inputError != "") { return Refusal(inputError); }
+    if (hasComparison) {
+        const input = FileSystem.read_byte_buf_limited(comparisonPath,1048576);
+        if (!input.ok) { return Refusal("ComparisonReadFailed"); }
+        const checked = CheckComparison(report,input.data);
+        if (!checked.Ok) { return Refusal(checked.Code); }
+        return ReadOutput(report,objective,checked,outputPath);
+    }
+    const checked = CheckComparison(report,Bytes.New(0));
+    if (!checked.Ok) { return Refusal(checked.Code); }
+    return ReadOutput(report,objective,checked,outputPath);
+}
+
+fn ReadOutput(report: ParsedReport,objective: json,comparison: ComparisonCheck,path: string) -> json {
+    const output = FileSystem.read_byte_buf_limited(path,1048576);
+    if (!output.ok) { return Refusal("OutputReadFailed"); }
+    return Finish(report,objective,output.data,comparison);
+}

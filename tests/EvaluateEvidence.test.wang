@@ -1,0 +1,76 @@
+import "../cli/EvaluateEvidence.wang" as Eval;
+
+fn Model() -> string { return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; }
+fn Manifest() -> bytes {
+    return r#"{"format":"WangTtsBatch1","maxJobPcmBytes":6400,"maxBatchPcmBytes":6400,"voice":{"id":"hero","revision":"r1","provenance":"SyntheticDesign","locale":"zh-CN","timbre":"Bright"},"jobs":[{"id":"one","voiceId":"hero","voiceRevision":"r1","text":"测试","emotion":"Happy","ratePermille":1000,"pitchCents":0,"seed":42,"sampleRate":16000,"channels":1,"maxDurationMs":100}]}"#.AsBytes();
+}
+fn Pcm() -> bytes { return Crypto.HexDecodeBytes("00000000000000400000008000000000"); }
+fn Output() -> bytes { return r#"{"reportedLabel":"Happy","confidence":0.99}"#.AsBytes(); }
+fn Descriptor(task: string,comparison: string,output: string) -> bytes {
+    return (r#"{"format":"WangAudioModelResult1","task":""# + task +
+        r#"","modelId":"synthetic-evaluator","modelRevision":"r1","modelArtifactSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","inputPcmSha256":"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b","comparisonPcmSha256":""# +
+        comparison + r#"","outputArtifactSha256":""# + output + r#"","frames":4,"sampleRate":16000,"channels":1}"#).AsBytes();
+}
+fn EmotionDescriptor() -> bytes { return Descriptor("Emotion","","5ec8428af230041736808e1cd177391445810b8d50359a506c568597990ff503"); }
+fn S(doc: json,key: string) -> string { return Json.AsString(Json.Get(doc,key)); }
+fn N(doc: json,key: string) -> int64 { return Json.AsI64(Json.Get(doc,key)); }
+fn B(doc: json,key: string) -> bool { return Json.AsBool(Json.Get(doc,key)); }
+fn Refused(result: json,code: string) {
+    Assert(!B(result,"ok")); AssertEq(S(result,"format"),"WangTtsEvaluation1");
+    AssertEq(S(result,"code"),code); AssertEq(S(result,"semanticVerdict"),"Unknown");
+    Assert(!B(result,"independentModelExecuted"));
+    AssertEq(Json.Type(Json.Get(result,"objective")),"null");
+    AssertEq(Json.Type(Json.Get(result,"reportedEvidence")),"null");
+}
+@Test
+fn ObjectiveAndCallerReportedEmotionNeverSemanticVerdict() {
+    const r = Eval.Evaluate(Manifest(),"one",Pcm(),0,EmotionDescriptor(),"Emotion",Model(),Output(),Bytes.New(0));
+    Assert(B(r,"ok")); AssertEq(S(r,"semanticVerdict"),"Unknown"); Assert(!B(r,"independentModelExecuted"));
+    AssertEq(S(r,"objective.pcmSha256"),"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b");
+    AssertEq(N(r,"objective.metrics.frames"),4); AssertEq(N(r,"objective.metrics.rmsQ15Floor"),18317);
+    const e = Json.Get(r,"reportedEvidence");
+    AssertEq(S(e,"status"),"CallerReportedArtifactsBound");
+    AssertEq(S(e,"task"),"Emotion"); AssertEq(S(e,"modelId"),"synthetic-evaluator");
+    AssertEq(S(e,"modelArtifactSha256"),Model()); AssertEq(S(e,"descriptorSha256"),"b8f9e72bf80669d1bdf07c67fe5c8bd23ce35b3757a3437f0794818b6b373c66");
+    AssertEq(S(e,"inputPcmSha256"),"5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b"); AssertEq(S(e,"outputArtifactSha256"),"5ec8428af230041736808e1cd177391445810b8d50359a506c568597990ff503");
+    AssertEq(N(e,"outputArtifactBytes"),43); AssertEq(S(e,"comparisonPcmSha256"),"");
+    AssertEq(N(e,"comparisonPcmBytes"),0);
+    Assert(!Json.Has(e,"reportedLabel")); Assert(!Json.Has(e,"confidence")); Assert(!Json.Has(r,"emotion"));
+}
+@Test
+fn SimilarityComparisonRawIdentityAndGeometryOnly() {
+    const comparison = Crypto.HexDecodeBytes("00000000ffffff7f");
+    const descriptor = Descriptor("VoiceStyleSimilarity","b6d07a2a406a5dd243cf8c120962fb2882e59d3df90510233499846f2ab5ff26","5ec8428af230041736808e1cd177391445810b8d50359a506c568597990ff503");
+    const r = Eval.Evaluate(Manifest(),"one",Pcm(),0,descriptor,"VoiceStyleSimilarity",Model(),Output(),comparison);
+    Assert(B(r,"ok")); AssertEq(S(r,"semanticVerdict"),"Unknown");
+    AssertEq(S(r,"reportedEvidence.comparisonPcmSha256"),"b6d07a2a406a5dd243cf8c120962fb2882e59d3df90510233499846f2ab5ff26");
+    AssertEq(N(r,"reportedEvidence.comparisonPcmBytes"),8);
+    Refused(Eval.Evaluate(Manifest(),"one",Pcm(),0,descriptor,"VoiceStyleSimilarity",Model(),Output(),Bytes.New(8)),"ComparisonIdentityMismatch");
+    Refused(Eval.Evaluate(Manifest(),"one",Pcm(),0,descriptor,"VoiceStyleSimilarity",Model(),Output(),Bytes.New(3)),"InvalidComparisonExtent");
+    Refused(Eval.Evaluate(Manifest(),"one",Pcm(),0,EmotionDescriptor(),"Emotion",Model(),Output(),comparison),"UnexpectedComparison");
+}
+@Test
+fn OpaqueBinaryOutputArtifactNotDecodedOrTrusted() {
+    const descriptor = Descriptor("SpeechToText","","f742b965f156c10374bc23aea96e3a8aff8facd6fc079defeaa30219ad86f211");
+    const r = Eval.Evaluate(Manifest(),"one",Pcm(),0,descriptor,"SpeechToText",Model(),Crypto.HexDecodeBytes("00ff80"),Bytes.New(0));
+    Assert(B(r,"ok")); AssertEq(S(r,"semanticVerdict"),"Unknown");
+    AssertEq(S(r,"reportedEvidence.outputArtifactSha256"),"f742b965f156c10374bc23aea96e3a8aff8facd6fc079defeaa30219ad86f211");
+    AssertEq(N(r,"reportedEvidence.outputArtifactBytes"),3);
+    Assert(!Json.Has(Json.Get(r,"reportedEvidence"),"transcript"));
+}
+@Test
+fn ClosedDescriptorInputModelOutputAndBudgetRefuseAtomically() {
+    const m = Manifest(); const p = Pcm(); const d = EmotionDescriptor(); const o = Output(); const none = Bytes.New(0);
+    const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    Refused(Eval.Evaluate(m,"one",p,0,d,"Emotion",other,o,none),"ModelArtifactMismatch");
+    Refused(Eval.Evaluate(m,"one",p,0,d,"SpeechToText",Model(),o,none),"TaskMismatch");
+    Refused(Eval.Evaluate(m,"one",p,0,d,"Emotion",Model(),Bytes.New(43),none),"OutputArtifactMismatch");
+    Refused(Eval.Evaluate(m,"one",p,0,d,"Emotion",Model(),none,none),"OutputArtifactSize");
+    Refused(Eval.Evaluate(m,"one",p,0,d,"Emotion",Model(),Bytes.New(1048577),none),"OutputArtifactSize");
+    Refused(Eval.Evaluate(m,"one",Bytes.New(16),0,d,"Emotion",Model(),o,none),"InputIdentityMismatch");
+    Refused(Eval.Evaluate(m,"one",p,0,d.AsString().Replace(r#""frames":4"#,r#""frames":5"#).AsBytes(),"Emotion",Model(),o,none),"InputIdentityMismatch");
+    Refused(Eval.Evaluate(m,"one",p,0,d.AsString().Replace(r#""frames":4"#,r#""frames":4.0"#).AsBytes(),"Emotion",Model(),o,none),"InvalidDescriptorInteger");
+    Refused(Eval.Evaluate(m,"one",p,0,d.AsString().Replace(r#""frames":4"#,r#""frames":4,"confidence":99"#).AsBytes(),"Emotion",Model(),o,none),"DescriptorShape");
+    Refused(Eval.Evaluate(m,"one",p,0,d.AsString().Replace(r#""task":"Emotion"#,r#""task":"Emotion","\u0074ask":"Emotion"#).AsBytes(),"Emotion",Model(),o,none),"InvalidDescriptorJson");
+    Refused(Eval.Evaluate(m,"one",p,0,Bytes.New(16385),"Emotion",Model(),o,none),"DescriptorSize");
+}

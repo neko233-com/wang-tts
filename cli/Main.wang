@@ -4,6 +4,7 @@ import "./BatchPlan.wang" as BatchPlan;
 import "./InspectPcm.wang" as Inspection;
 import "./ResumePlan.wang" as Resume;
 import "./CheckpointRecord.wang" as Record;
+import "./EvaluateEvidence.wang" as Evaluation;
 import JsonWire;
 
 fn Emit(result: json) {
@@ -20,7 +21,30 @@ fn main() {
         Json.Put(capabilities,"verifyReuse",Json.FromBool(true));
         Json.Put(capabilities,"maxCheckpointBytes",Json.FromI64(1048576));
         Json.Put(capabilities,"recordArtifact",Json.FromBool(true));
+        Json.Put(capabilities,"evaluateEvidence",Json.FromBool(true));
+        Json.Put(capabilities,"maxEvaluationDescriptorBytes",Json.FromI64(16384));
+        Json.Put(capabilities,"maxEvaluationArtifactBytes",Json.FromI64(1048576));
         Io.Println(Json.Stringify(capabilities));
+        return;
+    }
+    if (args.Len() > 0 && args.Get(0) == "evaluate") {
+        if (args.Len() != 9 && args.Len() != 10) { Emit(Evaluation.InputRefusal("Usage")); return; }
+        const task = args.Get(6); const model = args.Get(7); const threshold = args.Get(4);
+        if (!Evaluation.ValidTask(task)) { Emit(Evaluation.InputRefusal("UnsupportedExpectedTask")); return; }
+        if (!Evaluation.ValidDigest(model)) { Emit(Evaluation.InputRefusal("InvalidExpectedModel")); return; }
+        const hasComparison = args.Len() == 10;
+        if (hasComparison != (task == "VoiceStyleSimilarity")) { Emit(Evaluation.InputRefusal("ComparisonArgumentMismatch")); return; }
+        if (threshold.Len() < 1 || threshold.Len() > 10) { Emit(Evaluation.InputRefusal("InvalidSilenceThreshold")); return; }
+        const spelling = threshold.AsBytes();
+        const parsed = JsonWire.read_i64_window(spelling,0,spelling.Len());
+        if (!parsed.ok || parsed.value < 0 || parsed.value > 2147483648) { Emit(Evaluation.InputRefusal("InvalidSilenceThreshold")); return; }
+        const manifest = FileSystem.read_byte_buf_limited(args.Get(1),1048576);
+        if (!manifest.ok) { Emit(Evaluation.InputRefusal("ManifestReadFailed")); return; }
+        const descriptor = FileSystem.read_byte_buf_limited(args.Get(5),16384);
+        if (!descriptor.ok) { Emit(Evaluation.InputRefusal("DescriptorReadFailed")); return; }
+        var comparisonPath = "";
+        if (hasComparison) { comparisonPath = args.Get(9); }
+        Emit(Evaluation.EvaluateFiles(manifest.data,args.Get(2),args.Get(3),parsed.value,descriptor.data,task,model,args.Get(8),comparisonPath,hasComparison));
         return;
     }
     if (args.Len() > 0 && args.Get(0) == "record-artifact") {
