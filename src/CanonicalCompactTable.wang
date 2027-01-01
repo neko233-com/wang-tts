@@ -76,17 +76,22 @@ fn PrefixMatches(data: bytes,prefix: bytes) -> bool {
     for i in 0..prefix.Len() { if (data[i]!=prefix[i]) { return false; } }
     return true;
 }
-// Header: WANG-NFC-TABLE-1 TAB 18.0.0 TAB dddd TAB dddd TAB dddd.
+// Header: WANG-NFC-TABLE-1 TAB explicit version (9.0.0 or 18.0.0) TAB dddd TAB dddd TAB dddd.
 // C TAB HHHHHH TAB ddd; D TAB HHHHHH TAB HHHHHH TAB HHHHHH|------ TAB 0|1.
 // C and D scalar keys sorted strictly within their groups. Only LF/CRLF
 // line endings are admitted, optional final newline. Raw SHA binds bytes.
 pub fn LoadCanonicalCompactTable(data: bytes,expectedRawSha256: string,maxBytes: int32) -> CanonicalTableLoadResult {
+    return LoadCanonicalCompactTableVersion(data,expectedRawSha256,maxBytes,"18.0.0");
+}
+// Explicit supported headers; supplied raw digest still does not prove Unicode completeness.
+pub fn LoadCanonicalCompactTableVersion(data: bytes,expectedRawSha256: string,maxBytes: int32,version: string) -> CanonicalTableLoadResult {
+    if (version!="9.0.0" && version!="18.0.0") { return LoadFailure("UnsupportedVersion"); }
     if (maxBytes<1 || maxBytes>262144 || data.Len()<1 || data.Len()>maxBytes || !DigestValid(expectedRawSha256)) {
         return LoadFailure("InvalidBudgetOrDigest");
     }
     const digest=RawDigest(data);
     if (digest!=expectedRawSha256) { return LoadFailure("DigestMismatch"); }
-    const prefix="WANG-NFC-TABLE-1\t18.0.0\t".AsBytes();
+    const prefix=("WANG-NFC-TABLE-1\t"+version+"\t").AsBytes();
     const headerEnd=LineEnd(data,0);
     const logical=LogicalEnd(data,0,headerEnd);
     const base=prefix.Len();

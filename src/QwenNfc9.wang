@@ -1,0 +1,34 @@
+// Sealed optional vendor NFC profile; generic Unicode18 normalization remains separate.
+import "./CanonicalCompactTable.wang" as Compact;
+import "./CanonicalNfc.wang" as Nfc;
+
+pub class QwenNfc9Table {
+    private readonly Ok: bool;
+    private readonly Code: string;
+    private readonly RawSha256: string;
+    private readonly Table: Nfc.CanonicalNfcTable;
+}
+pub fn QwenNfc9TableOk(table: QwenNfc9Table) -> bool { return table.Ok; }
+pub fn QwenNfc9TableCode(table: QwenNfc9Table) -> string { return table.Code.AsBytes().AsString(); }
+pub fn QwenNfc9TableRawSha256(table: QwenNfc9Table) -> string { return table.RawSha256.AsBytes().AsString(); }
+fn FailedTable(code: string) -> QwenNfc9Table {
+    const empty=new Nfc.CanonicalNfcTable { Profile:"UnicodeCanonicalTable1", CombiningClasses:Map.New(), Decompositions:Map.New(), Compositions:Map.New() };
+    return new QwenNfc9Table { Ok:false, Code:code, RawSha256:"", Table:empty };
+}
+pub fn LoadQwenNfc9(data: bytes,maxBytes: int32) -> QwenNfc9Table {
+    if (maxBytes<1 || maxBytes>65536 || data.Len()>maxBytes || (data.Len()!=62120 && data.Len()!=64995)) {
+        return FailedTable("TableBudgetOrExtent");
+    }
+    var digest="87661202a30a48da897467941ba5f3fab58ee8a9efc4af8189c2681fdcda8d31";
+    if (data.Len()==64995) { digest="fb78d3b2f4be9375f88c3cf225dd225fca50a98fba0366711cdd3dd892a32dc9"; }
+    const parsed=Compact.LoadCanonicalCompactTableVersion(data,digest,maxBytes,"9.0.0");
+    if (!parsed.Ok) { return FailedTable(parsed.Code); }
+    if (parsed.CombiningCount!=814 || parsed.DecompositionCount!=2060 || parsed.CompositionCount!=940) {
+        return FailedTable("TableCounts");
+    }
+    return new QwenNfc9Table { Ok:true, Code:"", RawSha256:digest, Table:parsed.Table };
+}
+pub fn NormalizeQwenNfc9(table: QwenNfc9Table,input: string,maxInputBytes: int32,maxScalars: int32,maxWork: int64) -> Nfc.CanonicalNfcResult {
+    if (!table.Ok) { return new Nfc.CanonicalNfcResult { Ok:false, Code:"InvalidTable", Text:"", Scalars:0, Work:0 }; }
+    return Nfc.NormalizeCanonicalWithTable(table.Table,input,maxInputBytes,maxScalars,maxWork);
+}

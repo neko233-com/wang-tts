@@ -1,0 +1,59 @@
+import "../src/QwenNfc9.wang" as Qwen;
+import "../src/CanonicalCompactTable.wang" as Compact;
+import "../src/CanonicalNfc.wang" as Nfc;
+import FileSystem;
+import Utf8;
+fn Cp(point: int32) -> string { return Utf8.encode(point).AsString(); }
+fn Check(table: Qwen.QwenNfc9Table,raw: string,expected: string) {
+    const n=Qwen.NormalizeQwenNfc9(table,raw,256,128,1024);
+    Assert(n.Ok);AssertEq(n.Text,expected);
+}
+@Test
+fn QwenVendorNfc9SelectedVectors() {
+    const input=FileSystem.read_byte_buf_limited("data/QwenUnicode9Canonical.tsv",62120);
+    Assert(input.ok);
+    const table=Qwen.LoadQwenNfc9(input.data,62120);
+    Assert(Qwen.QwenNfc9TableOk(table));AssertEq(Qwen.QwenNfc9TableRawSha256(table),"87661202a30a48da897467941ba5f3fab58ee8a9efc4af8189c2681fdcda8d31");
+    Check(table,Cp(7690)+Cp(803),Cp(7692)+Cp(775));
+    Check(table,"D"+Cp(775)+Cp(803),Cp(7692)+Cp(775));
+    Check(table,Cp(8491),Cp(197));
+    Check(table,Cp(4352)+Cp(4449)+Cp(4520),Cp(44033));
+    Check(table,Cp(119134),Cp(119127)+Cp(119141));
+    Check(table,Cp(195101),Cp(173568));
+    Check(table,"门牌是１２号。","门牌是１２号。");
+    Check(table,"次は二階です。","次は二階です。");
+    Check(table,"Cafe"+Cp(769)+" don't 12\r\n","Caf"+Cp(233)+" don't 12\r\n");
+    Check(table,"👩‍🚀✨","👩‍🚀✨");
+    // Post-9.0 Nag Mundari sign U+1E4EC is an unknown starter in this profile.
+    const differential="a"+Cp(124140)+Cp(768);
+    Check(table,differential,differential);
+    Check(table,"","");
+}
+@Test
+fn QwenVendorNfc9PinnedAndVersion() {
+    const input=FileSystem.read_byte_buf_limited("data/QwenUnicode9Canonical.tsv",62120);
+    Assert(input.ok);
+    const alternate=input.data.AsString().Replace("\n","\r\n").AsBytes();
+    const table=Qwen.LoadQwenNfc9(alternate,64995);
+    Assert(Qwen.QwenNfc9TableOk(table));AssertEq(Qwen.QwenNfc9TableRawSha256(table),"fb78d3b2f4be9375f88c3cf225dd225fca50a98fba0366711cdd3dd892a32dc9");
+    Check(table,"Cafe"+Cp(769),"Caf"+Cp(233));
+    const low=Qwen.NormalizeQwenNfc9(table,"a",8,8,0);
+    Assert(!low.Ok);AssertEq(low.Code,"WorkBudget");AssertEq(low.Text,"");
+    const bad=Qwen.LoadQwenNfc9(input.data,62119);
+    Assert(!Qwen.QwenNfc9TableOk(bad));AssertEq(Qwen.QwenNfc9TableCode(bad),"TableBudgetOrExtent");
+    const altered=input.data.Slice(0,input.data.Len());altered[0]=88;
+    const wrong=Qwen.LoadQwenNfc9(altered,62120);
+    Assert(!Qwen.QwenNfc9TableOk(wrong));AssertEq(Qwen.QwenNfc9TableCode(wrong),"DigestMismatch");
+    const sealed=Qwen.NormalizeQwenNfc9(wrong,"a",8,8,30);
+    Assert(!sealed.Ok);AssertEq(sealed.Code,"InvalidTable");AssertEq(sealed.Text,"");
+    const legacy=Compact.LoadCanonicalCompactTable(input.data,"87661202a30a48da897467941ba5f3fab58ee8a9efc4af8189c2681fdcda8d31",62120);
+    Assert(!legacy.Ok);AssertEq(legacy.Code,"Header");
+    const unknown=Compact.LoadCanonicalCompactTableVersion(input.data,"87661202a30a48da897467941ba5f3fab58ee8a9efc4af8189c2681fdcda8d31",62120,"10.0.0");
+    Assert(!unknown.Ok);AssertEq(unknown.Code,"UnsupportedVersion");
+    const data18=FileSystem.read_byte_buf_limited("data/Unicode18Canonical.tsv",65090);
+    Assert(data18.ok);
+    const generic=Compact.LoadCanonicalCompactTable(data18.data,"4e06fa5909f3bfc4c7a9cd5b847780193fe2706bfa45cad66ff3b597eb5c7732",65090);
+    Assert(generic.Ok);
+    const modern=Nfc.NormalizeCanonicalWithTable(generic.Table,"a"+Cp(124140)+Cp(768),64,32,256);
+    Assert(modern.Ok);AssertEq(modern.Text,Cp(224)+Cp(124140));
+}

@@ -1,0 +1,5 @@
+import "../../src/QwenNfc9.wang" as Qwen;
+// This construction must be refused outside the declaring module.
+pub fn Forge() -> Qwen.QwenNfc9Table {
+    return new Qwen.QwenNfc9Table {};
+}
