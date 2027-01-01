@@ -1,0 +1,144 @@
+import FileSystem;
+import "../src/PagedProjectionSession.wang" as Paged;
+import "../src/ProjectionStream.wang" as Stream;
+import "../src/TiledDense.wang" as Tiled;
+fn FileBytes()->bytes {
+    const text=r#"{"w":{"dtype":"BF16","shape":[5,2],"data_offsets":[0,20]}}"#; const header=text.AsBytes(); const words:List<int64> = List.New();
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(49024);
+    words.Push(16256);
+    words.Push(16384);
+    words.Push(49024);
+    const raw=Bytes.New(8+header.Len()+words.Len()*2); raw[0]=header.Len()%256;
+    for i in 0..header.Len() { raw[i+8]=header[i]; }
+    for i in 0..words.Len() { raw[8+header.Len()+i*2]=(words.Get(i)%256) as int32; raw[9+header.Len()+i*2]=(words.Get(i)/256) as int32; }
+    return raw;
+}
+fn Save(path:string,data:bytes) { Assert(Json.AsBool(Json.Get(Sys.FsWriteByteBuf(path,data),"ok"))); }
+fn Fixture()->string {
+    const folder=FileSystem.temp_dir("paged-projection-owned");
+    var root=FileSystem.root().Replace("\\","/"); if (!root.EndsWith("/")) { root+="/"; }
+    const owned=root+".wang-tmp/paged-projection-owned-";
+    Assert(folder.StartsWith(owned) && folder.Len()>owned.Len() && folder.Split("/").Len()==root.Split("/").Len()+1);
+    Assert(!folder.Contains("\\") && !folder.Contains("/../"));
+    const path=folder+"/Tensor.bin"; Assert(!FileSystem.exists(path)); Save(path,FileBytes()); return path;
+}
+fn Manifest()->Paged.PagedTensorManifest {
+    const hashes:List<string> = List.New();
+    hashes.Push("8ed6a49677bb2a531cadbac22ddb37ebec59265db51dd0a0e9c914d86cc604b9");
+    hashes.Push("dee3a5cea66238d60160660f7193e958644500f0fe972b686051a277321f33b4");
+    hashes.Push("9cbae3e235b1d2badc9cbfdbb1fe2ac5addb83043e1adeaf197960c5c4935136");
+    return new Paged.PagedTensorManifest { Version:"WangTtsPagedTensor/1", Shard:"s", Role:"Talker", Tensor:"w", Dtype:"BF16",
+        FileBytes:86, PrefixSha256:"712513a6bed83617c5e693566158872b7a1b759f11bf01d85fa2516adad21d2c", TotalRows:5, Features:2, TileRows:1, TilesPerPage:2, PageHashes:hashes };
+}
+fn RootSha()->string { return "a28093c2a58ed56f41c06750c2575ea4f64ee5d79970a1ca3c02a01ab1dc3bde"; }
+fn Page(index:int32)->List<string> {
+    const hashes:List<string> = List.New();
+    if (index==0) { hashes.Push("8a35e022834c66c1bb63cd3cfa093bc95c91f2d7d5f701535471005f0ef8a4d2"); hashes.Push("e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c"); }
+    if (index==1) { hashes.Push("db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"); hashes.Push("2aa43ce04c3424b728cdc03a1002ed651156c21fe62574d0fddc5798dc8dbce5"); }
+    if (index==2) { hashes.Push("f8cdc3196774c52619963fcebb9fa0db684bf108e4e75ab93ae77bd49ae06262"); }
+    return hashes;
+}
+fn Budget(cached:bool,calls:int64)->Paged.PagedTileBudget {
+    var policy="Uncached"; var slots=0; var elements=0;
+    if (cached) { policy="DirectMapped"; slots=3; elements=6; }
+    return new Paged.PagedTileBudget { MaxHeaderBytes:4096, MaxTensors:4, MaxWindowBytes:16, CachePolicy:policy,
+        CacheSlots:slots, MaxCacheElements:elements, MaxReadCalls:calls, MaxReadBytes:4096 };
+}
+fn Input()->List<float64> { const v:List<float64> = List.New(); v.Push(2.0); v.Push(3.0); v.Push(4.0); v.Push(5.0); return v; }
+fn Expected(v:Tiled.DenseTileResult) {
+    Assert(v.Ok); AssertEq(v.Rows,2); AssertEq(v.TotalColumns,5); AssertEq(v.FirstColumn,0); AssertEq(v.Columns,5); AssertEq(v.Values.Len(),10);
+    AssertEq(v.Values.Get(0),2.0);
+    AssertEq(v.Values.Get(1),3.0);
+    AssertEq(v.Values.Get(2),5.0);
+    AssertEq(v.Values.Get(3),1.0);
+    AssertEq(v.Values.Get(4),1.0);
+    AssertEq(v.Values.Get(5),4.0);
+    AssertEq(v.Values.Get(6),5.0);
+    AssertEq(v.Values.Get(7),9.0);
+    AssertEq(v.Values.Get(8),1.0);
+    AssertEq(v.Values.Get(9),3.0);
+}
+@Test
+fn AcrossThreePagesDirectMappedEvictionAndStrictCacheHit() {
+    const path=Fixture(); const manifest=Manifest(); const root=Paged.CanonicalTensorManifest(manifest);
+    AssertEq(Crypto.Sha256(root),RootSha());
+    const s=Paged.OpenPagedProjection(path,manifest,root,RootSha(),Budget(true,22)); Assert(s.IsActive());
+    manifest.PageHashes.Set(0,"dee3a5cea66238d60160660f7193e958644500f0fe972b686051a277321f33b4"); // caller mutation cannot update sealed manifest
+    AssertEq(s.HeaderParseCount(),1); AssertEq(s.ReadCallCount(),2); AssertEq(s.ExactReadByteCount(),66);
+    AssertEq(s.Begin(Input(),2,39,20,4),"ElementBudget"); AssertEq(s.Begin(Input(),2,40,19,4),"WorkBudget");
+    AssertEq(s.Begin(Input(),2,40,20,3),"WorkBudget"); AssertEq(s.ReadCallCount(),2);
+    AssertEq(s.Begin(Input(),2,40,20,4),"");
+    const p0=Page(0); const p1=Page(1); const p2=Page(2);
+    AssertEq(s.AppendPage(1,p1,Paged.CanonicalWindowPage(1,p1)),"PageOrder"); AssertEq(s.Finish().Code,"ProjectionIncomplete");
+    const bad=Page(0); bad.Set(0,"e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c");
+    AssertEq(s.AppendPage(0,bad,Paged.CanonicalWindowPage(0,bad)),"PageIdentityMismatch"); AssertEq(s.ReadCallCount(),2);
+    AssertEq(s.AppendPage(0,p0,Paged.CanonicalWindowPage(0,p0)),""); AssertEq(s.NextPageIndex(),1);
+    AssertEq(s.Finish().Code,"ProjectionIncomplete");
+    AssertEq(s.AppendPage(1,p1,Paged.CanonicalWindowPage(1,p1)),"");
+    AssertEq(s.AppendPage(2,p2,Paged.CanonicalWindowPage(2,p2)),"");
+    const first=s.Finish(); Expected(first);
+    AssertEq(s.ReadCallCount(),12); AssertEq(s.ExactReadByteCount(),416); AssertEq(s.DecodeCount(),5);
+    AssertEq(s.CacheHitCount(),0); AssertEq(s.EvictionCount(),2); AssertEq(s.CachedElementCount(),6);
+    AssertEq(s.Begin(Input(),2,40,20,4),"");
+    AssertEq(s.AppendPage(0,p0,Paged.CanonicalWindowPage(0,p0)),"");
+    AssertEq(s.AppendPage(1,p1,Paged.CanonicalWindowPage(1,p1)),"");
+    AssertEq(s.AppendPage(2,p2,Paged.CanonicalWindowPage(2,p2)),"");
+    Expected(s.Finish()); Expected(first);
+    AssertEq(s.HeaderParseCount(),1); AssertEq(s.ReadCallCount(),22); AssertEq(s.ExactReadByteCount(),766);
+    AssertEq(s.DecodeCount(),9); AssertEq(s.CacheHitCount(),1); AssertEq(s.EvictionCount(),6); AssertEq(s.CachedElementCount(),6);
+    AssertEq(s.Begin(Input(),2,40,20,4),""); AssertEq(s.AppendPage(0,p0,Paged.CanonicalWindowPage(0,p0)),"ReadBudget");
+    AssertEq(s.ReadCallCount(),22); AssertEq(s.NextPageIndex(),0); Assert(s.Close()); Assert(s.Close());
+    AssertEq(s.ClosedHandleCount(),1); AssertEq(s.CachedElementCount(),0); AssertEq(s.Finish().Code,"ProjectionUnavailable");
+}
+@Test
+fn UncachedMatchesExistingRawProjectionAndExactRootShape() {
+    const path=Fixture(); const manifest=Manifest(); const root=Paged.CanonicalTensorManifest(manifest);
+    const denied=Paged.OpenPagedProjection(path,manifest,root,"0000000000000000000000000000000000000000000000000000000000000000",Budget(false,12));
+    AssertEq(denied.StatusCode(),"ManifestIdentityMismatch"); AssertEq(denied.ReadCallCount(),0); AssertEq(denied.ClosedHandleCount(),0);
+    const wrongHashes:List<string> = List.New(); wrongHashes.Push("8ed6a49677bb2a531cadbac22ddb37ebec59265db51dd0a0e9c914d86cc604b9");
+    const wrong=new Paged.PagedTensorManifest { Version:"WangTtsPagedTensor/1", Shard:"s", Role:"Talker", Tensor:"w", Dtype:"BF16",
+        FileBytes:86, PrefixSha256:"712513a6bed83617c5e693566158872b7a1b759f11bf01d85fa2516adad21d2c", TotalRows:2, Features:5, TileRows:1, TilesPerPage:2, PageHashes:wrongHashes };
+    const wrongText=Paged.CanonicalTensorManifest(wrong); AssertEq(Crypto.Sha256(wrongText),"5b285c7d069f1c798468aa3da6c75f546c1b789181478aafb7c5b35b5bd957ae");
+    const bad=Paged.OpenPagedProjection(path,wrong,wrongText,"5b285c7d069f1c798468aa3da6c75f546c1b789181478aafb7c5b35b5bd957ae",Budget(false,12));
+    AssertEq(bad.StatusCode(),"TensorShapeOrDtype"); AssertEq(bad.ReadCallCount(),2); AssertEq(bad.ClosedHandleCount(),1);
+    const s=Paged.OpenPagedProjection(path,manifest,root,RootSha(),Budget(false,12)); Assert(s.IsActive());
+    AssertEq(s.Begin(Input(),2,40,20,4),"");
+    const p0=Page(0); const p1=Page(1); const p2=Page(2);
+    AssertEq(s.AppendPage(0,p0,Paged.CanonicalWindowPage(0,p0)),"");
+    AssertEq(s.AppendPage(1,p1,Paged.CanonicalWindowPage(1,p1)),"");
+    AssertEq(s.AppendPage(2,p2,Paged.CanonicalWindowPage(2,p2)),"");
+    const actual=s.Finish(); Expected(actual);
+    AssertEq(s.DecodeCount(),5); AssertEq(s.CacheHitCount(),0); AssertEq(s.EvictionCount(),0); AssertEq(s.CachedElementCount(),0);
+    AssertEq(s.ReadCallCount(),12); AssertEq(s.ExactReadByteCount(),416); Assert(s.Close());
+    const raw=FileBytes(); const legacy=Stream.BeginProjection(raw.Slice(0,66),86,"w",Input(),2,2,5,4096,4,40,20,4);
+    Assert(legacy.Ok); const bias:List<float64> = List.New();
+    for i in 0..5 {
+        const start=66+4*i;
+        AssertEq(legacy.AppendWindow(start as int64,raw.Slice(start,start+4),bias,1),"");
+    }
+    const prior=legacy.Finish(); Expected(prior);
+    for i in 0..10 { AssertEq(prior.Values.Get(i),actual.Values.Get(i)); }
+}
+@Test
+fn StaleCachedTileAcrossPageBoundaryClosesWithoutPartialOutput() {
+    const path=Fixture(); const manifest=Manifest(); const s=Paged.OpenPagedProjection(path,manifest,Paged.CanonicalTensorManifest(manifest),RootSha(),Budget(true,22));
+    Assert(s.IsActive()); const p0=Page(0); const p1=Page(1); const p2=Page(2);
+    AssertEq(s.Begin(Input(),2,40,20,4),"");
+    AssertEq(s.AppendPage(0,p0,Paged.CanonicalWindowPage(0,p0)),"");
+    AssertEq(s.AppendPage(1,p1,Paged.CanonicalWindowPage(1,p1)),"");
+    AssertEq(s.AppendPage(2,p2,Paged.CanonicalWindowPage(2,p2)),"");
+    const first=s.Finish(); Expected(first);
+    AssertEq(s.Begin(Input(),2,40,20,4),""); AssertEq(s.AppendPage(0,p0,Paged.CanonicalWindowPage(0,p0)),"");
+    const altered=FileBytes(); altered[74]=0; Save(path,altered);
+    AssertEq(s.AppendPage(1,p1,Paged.CanonicalWindowPage(1,p1)),"RangeIdentityMismatch");
+    Assert(!s.IsActive()); AssertEq(s.StatusCode(),"RangeIdentityMismatch"); AssertEq(s.ClosedHandleCount(),1);
+    const failed=s.Finish(); Assert(!failed.Ok); AssertEq(failed.Values.Len(),0); Expected(first);
+    AssertEq(s.ReadCallCount(),18); AssertEq(s.ExactReadByteCount(),626); AssertEq(s.DecodeCount(),7);
+    AssertEq(s.CacheHitCount(),0); AssertEq(s.EvictionCount(),4); AssertEq(s.CachedElementCount(),0);
+}

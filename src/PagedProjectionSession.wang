@@ -1,0 +1,350 @@
+// Experimental one-tensor paged projection authorization reference.
+// Caller-trusted canonical manifest SHA pins pages and strict selected weights.
+// No new provider, model format, signer, file write or model acquisition.
+import "./SafeTensor.wang" as Safe;
+import "./WeightWindow.wang" as Weight;
+import "./TiledDense.wang" as Tiled;
+import "./ProjectionStream.wang" as Stream;
+pub class PagedTensorManifest {
+    Version: string;
+    Shard: string;
+    Role: string;
+    Tensor: string;
+    Dtype: string;
+    FileBytes: int64;
+    PrefixSha256: string;
+    TotalRows: int64;
+    Features: int32;
+    TileRows: int32;
+    TilesPerPage: int32;
+    PageHashes: List<string>;
+}
+pub class PagedTileBudget {
+    MaxHeaderBytes: int32;
+    MaxTensors: int32;
+    MaxWindowBytes: int32;
+    CachePolicy: string;
+    CacheSlots: int32;
+    MaxCacheElements: int32;
+    MaxReadCalls: int64;
+    MaxReadBytes: int64;
+}
+class CachedTile {
+    private Index: int64;
+    private Values: List<float64>;
+}
+class TileRead {
+    Ok: bool;
+    Code: string;
+    Values: List<float64>;
+}
+fn FailedTile(code:string)->TileRead { return new TileRead { Ok:false, Code:code, Values:List.New() }; }
+fn FailedProjection(code:string)->Tiled.DenseTileResult {
+    return new Tiled.DenseTileResult { Ok:false, Code:code, Rows:0, TotalColumns:0, FirstColumn:0, Columns:0, Values:List.New() };
+}
+fn ValidDigest(value:string)->bool {
+    if (value.Len()!=64) { return false; }
+    const bytes=value.AsBytes(); if (bytes.Len()!=64) { return false; }
+    for i in 0..64 { const c=bytes[i]; if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; } }
+    return true;
+}
+fn Name(value:string,limit:int32)->bool {
+    if (value.Len()<1 || value.Len()>limit) { return false; }
+    const bytes=value.AsBytes(); if (bytes.Len()<1 || bytes.Len()>limit) { return false; }
+    for i in 0..bytes.Len() {
+        const c=bytes[i];
+        if (!((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==45 || c==46 || c==95)) { return false; }
+    }
+    return true;
+}
+fn Role(role:string)->bool { return role=="Talker" || role=="Predictor" || role=="Speaker" || role=="Codec"; }
+fn Width(dtype:string)->int32 {
+    if (dtype=="F32") { return 4; }
+    if (dtype=="F16" || dtype=="BF16") { return 2; }
+    return 0;
+}
+fn RawDigest(data:bytes)->string {
+    const digits="0123456789abcdef".AsBytes(); const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn ValidValues(values:List<float64>)->bool {
+    for i in 0..values.Len() { const v=values.Get(i); if (v!=v || !(v>=-1000000000000.0 && v<=1000000000000.0)) { return false; } }
+    return true;
+}
+fn Copy(values:List<float64>)->List<float64> {
+    const result:List<float64> = List.New(); for i in 0..values.Len() { result.Push(values.Get(i)); } return result;
+}
+fn ShapeValid(s:PagedTensorManifest)->bool {
+    if (s.Version!="WangTtsPagedTensor/1" || !Name(s.Shard,128) || !Role(s.Role) || !Name(s.Tensor,4096) ||
+        Width(s.Dtype)==0 || s.FileBytes<10 || !ValidDigest(s.PrefixSha256)) { return false; }
+    if (s.TotalRows<1 || s.TotalRows>1048576 || s.Features<1 || s.Features>65536 ||
+        s.TileRows<1 || s.TileRows as int64>s.TotalRows || s.TilesPerPage<1 || s.TilesPerPage>256) { return false; }
+    const elements=s.TileRows as int64*s.Features as int64;
+    if (elements*Width(s.Dtype) as int64>1048576) { return false; }
+    const tiles=(s.TotalRows+s.TileRows as int64-1)/s.TileRows as int64;
+    const pages=(tiles+s.TilesPerPage as int64-1)/s.TilesPerPage as int64;
+    if (pages<1 || pages>4096 || s.PageHashes.Len() as int64!=pages) { return false; }
+    for i in 0..s.PageHashes.Len() { if (!ValidDigest(s.PageHashes.Get(i))) { return false; } }
+    return true;
+}
+// Build the bounded canonical byte sequence once; no quadratic concatenation
+// of page hashes. Inputs have already been checked as lower ASCII hex.
+fn DigestLines(prefix:string,hashes:List<string>)->string {
+    const head=prefix.AsBytes(); const result=Bytes.New(head.Len()+65*hashes.Len());
+    for i in 0..head.Len() { result[i]=head[i]; }
+    for i in 0..hashes.Len() {
+        const digest=hashes.Get(i).AsBytes(); const start=head.Len()+65*i;
+        for j in 0..64 { result[start+j]=digest[j]; }
+        result[start+64]=10;
+    }
+    return result.AsString();
+}
+// Exact ASCII canonical form, not a vendor format or signature. The
+// supplied expected SHA is independent caller trust, never derived on trust.
+pub fn CanonicalTensorManifest(s:PagedTensorManifest)->string {
+    if (!ShapeValid(s)) { return ""; }
+    const tiles=(s.TotalRows+s.TileRows as int64-1)/s.TileRows as int64;
+    const text=s.Version+"\n"+s.Shard+"\n"+s.Role+"\n"+s.Tensor+"\n"+s.Dtype+"\n"+ToString(s.FileBytes)+"\n"+
+        s.PrefixSha256+"\n"+ToString(s.TotalRows)+"\n"+ToString(s.Features)+"\n"+ToString(s.TileRows)+"\n"+
+        ToString(s.TilesPerPage)+"\n"+ToString(tiles)+"\n"+ToString(s.PageHashes.Len())+"\n";
+    return DigestLines(text,s.PageHashes);
+}
+pub fn CanonicalWindowPage(index:int32,hashes:List<string>)->string {
+    if (index<0 || index>=4096 || hashes.Len()<1 || hashes.Len()>256) { return ""; }
+    for i in 0..hashes.Len() { if (!ValidDigest(hashes.Get(i))) { return ""; } }
+    const text="WangTtsWindowPage/1\n"+ToString(index)+"\n"+ToString(hashes.Len())+"\n";
+    return DigestLines(text,hashes);
+}
+fn BudgetValid(b:PagedTileBudget,tileElements:int64,width:int32)->bool {
+    if (b.MaxHeaderBytes<2 || b.MaxHeaderBytes>1048568 || b.MaxTensors<1 || b.MaxTensors>4096 ||
+        b.MaxWindowBytes<1 || b.MaxWindowBytes>1048576 || tileElements*width as int64>b.MaxWindowBytes as int64 ||
+        b.MaxReadCalls<1 || b.MaxReadCalls>65536 || b.MaxReadBytes<1 || b.MaxReadBytes>1073741824) { return false; }
+    if (b.CachePolicy=="Uncached") { return b.CacheSlots==0 && b.MaxCacheElements==0; }
+    return b.CachePolicy=="DirectMapped" && b.CacheSlots>=1 && b.CacheSlots<=64 && b.MaxCacheElements>=1 &&
+        b.MaxCacheElements<=1048576 && tileElements*b.CacheSlots as int64<=b.MaxCacheElements as int64;
+}
+fn SizeMatches(handle:int64,expected:int64)->bool {
+    const value=Sys.FsByteReaderSize(handle);
+    return Result.IsOk(value) && Result.UnwrapOr(value,-1 as int64)==expected;
+}
+pub class PagedProjectionSession {
+    private Active: bool;
+    private Error: string;
+    private Handle: int64;
+    private FileBytes: int64;
+    private PrefixBytes: int32;
+    private PrefixSha256: string;
+    private Dtype: string;
+    private DataStart: int64;
+    private TotalRows: int64;
+    private Features: int32;
+    private TileRows: int32;
+    private TilesPerPage: int32;
+    private TileCount: int64;
+    private PageHashes: List<string>;
+    private Cache: List<CachedTile>;
+    private CacheLimit: int32;
+    private CacheElements: int32;
+    private MaxReadCalls: int64;
+    private MaxReadBytes: int64;
+    private ReadCalls: int64;
+    private ReadBytes: int64;
+    private Parsed: int32;
+    private Decodes: int64;
+    private Hits: int64;
+    private Evictions: int64;
+    private Closed: int32;
+    private Running: bool;
+    private Rows: int32;
+    private Input: List<float64>;
+    private Output: List<float64>;
+    private NextPage: int32;
+    private NextColumn: int64;
+    private WorkDone: int64;
+    private Room: int64;
+    private MaxTotalWork: int64;
+    private MaxTileWork: int64;
+    pub fn IsActive()->bool { return self.Active; }
+    pub fn StatusCode()->string { return self.Error; }
+    pub fn ReadCallCount()->int64 { return self.ReadCalls; }
+    pub fn ExactReadByteCount()->int64 { return self.ReadBytes; }
+    pub fn HeaderParseCount()->int32 { return self.Parsed; }
+    pub fn DecodeCount()->int64 { return self.Decodes; }
+    pub fn CacheHitCount()->int64 { return self.Hits; }
+    pub fn EvictionCount()->int64 { return self.Evictions; }
+    pub fn CachedElementCount()->int32 { return self.CacheElements; }
+    pub fn ClosedHandleCount()->int32 { return self.Closed; }
+    pub fn NextPageIndex()->int32 { return self.NextPage; }
+    fn CanRead(calls:int64,bytes:int64)->bool {
+        return calls<=self.MaxReadCalls-self.ReadCalls && bytes<=self.MaxReadBytes-self.ReadBytes;
+    }
+    fn ReadExact(offset:int64,count:int64)->bytes {
+        if (count<1 || count>1048576 || !self.CanRead(1,count)) { return b""; }
+        self.ReadCalls+=1;
+        const got=Sys.FsReadByteReaderRange(self.Handle,offset,count);
+        if (!Result.IsOk(got)) { return b""; }
+        const data=Result.UnwrapOr(got,b"");
+        if (data.Len() as int64!=count) { return b""; }
+        self.ReadBytes+=count; return data;
+    }
+    fn ClearProjection() {
+        self.Running=false; self.Rows=0; self.Input=List.New(); self.Output=List.New();
+        self.NextPage=0; self.NextColumn=0; self.WorkDone=0; self.Room=0; self.MaxTotalWork=0; self.MaxTileWork=0;
+    }
+    pub fn Close()->bool {
+        if (!self.Active) { return self.Error!="CloseFailed"; }
+        self.Active=false;
+        const closed=Sys.FsCloseByteReader(self.Handle); self.Handle=0;
+        self.ClearProjection(); self.Cache=List.New(); self.CacheElements=0; self.PageHashes=List.New();
+        if (!Result.IsOk(closed) || !Result.UnwrapOr(closed,false)) { self.Error="CloseFailed"; return false; }
+        self.Closed+=1; return true;
+    }
+    fn Poison(code:string)->string {
+        self.Error=code; if (!self.Close()) { return "CloseFailed"; } return code;
+    }
+    fn Admit(path:string,s:PagedTensorManifest,canonical:string,expectedManifestSha:string,b:PagedTileBudget)->string {
+        if (path.Len()<1 || path.Len()>4096 || path.AsBytes().Len()>4096 || !ShapeValid(s) ||
+            !BudgetValid(b,s.TileRows as int64*s.Features as int64,Width(s.Dtype))) { return "InvalidManifestOrBudget"; }
+        if (!ValidDigest(expectedManifestSha) || canonical!=CanonicalTensorManifest(s) || Crypto.Sha256(canonical)!=expectedManifestSha) { return "ManifestIdentityMismatch"; }
+        const opened=Sys.FsOpenByteReader(path);
+        if (!Result.IsOk(opened)) { return "OpenFailed"; }
+        self.Handle=Result.UnwrapOr(opened,0 as int64); self.Active=true;
+        self.MaxReadCalls=b.MaxReadCalls; self.MaxReadBytes=b.MaxReadBytes;
+        if (!SizeMatches(self.Handle,s.FileBytes)) { return self.Poison("FileSizeMismatch"); }
+        const first=self.ReadExact(0,8); if (first.Len()!=8) { return self.Poison("PrefixReadFailed"); }
+        var length:int64=0; var factor:int64=1;
+        for i in 0..4 { length+=first[i] as int64*factor; factor*=256; }
+        for i in 4..8 { if (first[i]!=0) { return self.Poison("HeaderLength"); } }
+        if (length<2 || length>b.MaxHeaderBytes as int64 || length>s.FileBytes-8) { return self.Poison("HeaderLength"); }
+        const header=self.ReadExact(8,length); if (header.Len() as int64!=length) { return self.Poison("PrefixReadFailed"); }
+        const prefix=Bytes.New((length+8) as int32);
+        for i in 0..8 { prefix[i]=first[i]; } for i in 0..header.Len() { prefix[i+8]=header[i]; }
+        if (RawDigest(prefix)!=s.PrefixSha256 || !SizeMatches(self.Handle,s.FileBytes)) { return self.Poison("PrefixIdentityMismatch"); }
+        const layout=Safe.Inspect(prefix,s.FileBytes,b.MaxHeaderBytes,b.MaxTensors); self.Parsed+=1;
+        if (!layout.Ok) { return self.Poison("Header:"+layout.Code); }
+        var start:int64=-1;
+        for i in 0..layout.Tensors.Len() {
+            const t=layout.Tensors.Get(i);
+            if (t.Name==s.Tensor) {
+                if (t.Dtype!=s.Dtype || t.Shape.Len()!=2 || t.Shape.Get(0)!=s.TotalRows || t.Shape.Get(1)!=s.Features as int64) {
+                    return self.Poison("TensorShapeOrDtype");
+                }
+                start=layout.DataStart+t.Begin;
+            }
+        }
+        if (start<0) { return self.Poison("TensorNotFound"); }
+        self.FileBytes=s.FileBytes; self.PrefixBytes=prefix.Len(); self.PrefixSha256=s.PrefixSha256;
+        self.Dtype=s.Dtype; self.DataStart=start; self.TotalRows=s.TotalRows; self.Features=s.Features; self.TileRows=s.TileRows;
+        self.TilesPerPage=s.TilesPerPage; self.TileCount=(s.TotalRows+s.TileRows as int64-1)/s.TileRows as int64;
+        for i in 0..s.PageHashes.Len() { self.PageHashes.Push(s.PageHashes.Get(i)); }
+        self.CacheLimit=b.MaxCacheElements;
+        for i in 0..b.CacheSlots { self.Cache.Push(new CachedTile { Index:-1, Values:List.New() }); }
+        return "";
+    }
+    fn ActualRows(index:int64)->int32 {
+        const first=index*self.TileRows as int64; const remaining=self.TotalRows-first;
+        if (remaining<self.TileRows as int64) { return remaining as int32; } return self.TileRows;
+    }
+    fn ReadTile(index:int64,expected:string)->TileRead {
+        const rows=self.ActualRows(index); const count=rows*self.Features; const width=Width(self.Dtype);
+        const rawBytes=count*width; const offset=self.DataStart+index*self.TileRows as int64*self.Features as int64*width as int64;
+        if (!SizeMatches(self.Handle,self.FileBytes)) { return FailedTile(self.Poison("FileSizeMismatch")); }
+        const prefix=self.ReadExact(0,self.PrefixBytes as int64);
+        if (prefix.Len()!=self.PrefixBytes || RawDigest(prefix)!=self.PrefixSha256) { return FailedTile(self.Poison("PrefixIdentityMismatch")); }
+        const raw=self.ReadExact(offset,rawBytes as int64);
+        if (raw.Len()!=rawBytes || RawDigest(raw)!=expected) { return FailedTile(self.Poison("RangeIdentityMismatch")); }
+        if (!SizeMatches(self.Handle,self.FileBytes)) { return FailedTile(self.Poison("FileSizeMismatch")); }
+        var slot=-1;
+        if (self.Cache.Len()>0) {
+            slot=(index%self.Cache.Len() as int64) as int32;
+            const cached=self.Cache.Get(slot);
+            if (cached.Index==index) {
+                if (cached.Values.Len()!=count) { return FailedTile(self.Poison("CacheExtent")); }
+                self.Hits+=1;
+                return new TileRead { Ok:true, Code:"", Values:Copy(cached.Values) };
+            }
+        }
+        const decoded=Weight.DecodeRawFloatWords(self.Dtype,count,raw);
+        if (!decoded.Ok || decoded.Values.Len()!=count) { return FailedTile(self.Poison("Decode:"+decoded.Code)); }
+        self.Decodes+=1;
+        if (slot<0) { return new TileRead { Ok:true, Code:"", Values:decoded.Values }; }
+        const previous=self.Cache.Get(slot); const oldCount=previous.Values.Len(); const occupied=previous.Index>=0;
+        if (count>self.CacheLimit-self.CacheElements+oldCount) { return FailedTile(self.Poison("CacheBudget")); }
+        const detached=Copy(decoded.Values);
+        self.Cache.Set(slot,new CachedTile { Index:index, Values:decoded.Values });
+        self.CacheElements+=count-oldCount; if (occupied) { self.Evictions+=1; }
+        return new TileRead { Ok:true, Code:"", Values:detached };
+    }
+    // No bias. Each projection separately bounds total work and live logical
+    // elements, including cache capacity and active/detached numeric buffers.
+    pub fn Begin(input:List<float64>,rows:int32,maxElements:int64,maxTotalWork:int64,maxTileWork:int64)->string {
+        if (!self.Active || self.Running) { return "ProjectionUnavailable"; }
+        if (rows<1 || rows>4096 || maxElements<1 || maxElements>1048576 ||
+            maxTotalWork<1 || maxTotalWork>1073741824 || maxTileWork<1 || maxTileWork>16777216) { return "InvalidGeometryOrBudget"; }
+        const inputCount=rows as int64*self.Features as int64; const outputCount=rows as int64*self.TotalRows;
+        const maxWeight=self.TileRows as int64*self.Features as int64; const maxTileOutput=rows as int64*self.TileRows as int64;
+        if (2*inputCount+2*outputCount+self.CacheLimit as int64+2*maxWeight+maxTileOutput>maxElements) { return "ElementBudget"; }
+        if (outputCount*self.Features as int64>maxTotalWork || maxTileOutput*self.Features as int64>maxTileWork) { return "WorkBudget"; }
+        if (input.Len() as int64!=inputCount || !ValidValues(input)) { return "InvalidInput"; }
+        self.Input=Copy(input); self.Output=List.New();
+        for i in 0..(outputCount as int32) { self.Output.Push(0.0); }
+        self.Rows=rows; self.NextPage=0; self.NextColumn=0; self.WorkDone=0;
+        self.Room=maxElements-outputCount-self.CacheLimit as int64-maxWeight;
+        self.MaxTotalWork=maxTotalWork; self.MaxTileWork=maxTileWork; self.Running=true; return "";
+    }
+    // Caller supplies exactly one authenticated ordered page. Page identity
+    // or budget refusal before any read leaves the projection unchanged.
+    pub fn AppendPage(index:int32,hashes:List<string>,canonical:string)->string {
+        if (!self.Active || !self.Running) { return "ProjectionUnavailable"; }
+        if (index!=self.NextPage || index<0 || index>=self.PageHashes.Len()) { return "PageOrder"; }
+        const first=index as int64*self.TilesPerPage as int64;
+        var count=self.TilesPerPage as int64; if (count>self.TileCount-first) { count=self.TileCount-first; }
+        if (hashes.Len() as int64!=count) { return "PageExtent"; }
+        const text=CanonicalWindowPage(index,hashes);
+        if (text=="" || canonical!=text || Crypto.Sha256(text)!=self.PageHashes.Get(index)) { return "PageIdentityMismatch"; }
+        var bytes:int64=0;
+        for i in 0..hashes.Len() { bytes+=self.PrefixBytes as int64+self.ActualRows(first+i as int64) as int64*self.Features as int64*Width(self.Dtype) as int64; }
+        if (!self.CanRead(2*count,bytes)) { return "ReadBudget"; }
+        const bias:List<float64> = List.New();
+        for i in 0..hashes.Len() {
+            const tileIndex=first+i as int64; const tileRows=self.ActualRows(tileIndex);
+            const firstColumn=tileIndex*self.TileRows as int64;
+            const work=self.Rows as int64*self.Features as int64*tileRows as int64;
+            if (firstColumn!=self.NextColumn || work>self.MaxTileWork || work>self.MaxTotalWork-self.WorkDone) { return self.Poison("TileState"); }
+            const weights=self.ReadTile(tileIndex,hashes.Get(i)); if (!weights.Ok) { return weights.Code; }
+            const tile=Tiled.DenseRowTile(self.Input,weights.Values,bias,self.Rows,self.Features,self.TotalRows,firstColumn,tileRows,self.Room,self.MaxTileWork);
+            if (!tile.Ok) { return self.Poison("Projection:"+tile.Code); }
+            if (!Stream.MatchesDenseTileReceipt(tile,self.Rows,self.TotalRows,firstColumn,tileRows)) { return self.Poison("TileReceiptMismatch"); }
+            for row in 0..self.Rows {
+                for column in 0..tileRows {
+                    self.Output.Set((row as int64*self.TotalRows+firstColumn+column as int64) as int32,tile.Values.Get(row*tileRows+column));
+                }
+            }
+            self.NextColumn+=tileRows as int64; self.WorkDone+=work;
+        }
+        self.NextPage+=1; return "";
+    }
+    // No partial output is exposed. Success releases the active projection
+    // and leaves only the separately bounded verified decoded cache.
+    pub fn Finish()->Tiled.DenseTileResult {
+        if (!self.Active || !self.Running) { return FailedProjection("ProjectionUnavailable"); }
+        if (self.NextPage!=self.PageHashes.Len() || self.NextColumn!=self.TotalRows) { return FailedProjection("ProjectionIncomplete"); }
+        if (self.WorkDone!=self.Rows as int64*self.TotalRows*self.Features as int64 || !ValidValues(self.Output)) { return FailedProjection(self.Poison("ProjectionState")); }
+        const values=Copy(self.Output); const rows=self.Rows; const columns=self.TotalRows;
+        self.ClearProjection();
+        return new Tiled.DenseTileResult { Ok:true, Code:"", Rows:rows, TotalColumns:columns, FirstColumn:0, Columns:columns as int32, Values:values };
+    }
+}
+fn Empty()->PagedProjectionSession {
+    return new PagedProjectionSession { Active:false, Error:"", Handle:0, FileBytes:0, PrefixBytes:0, PrefixSha256:"", Dtype:"",
+        DataStart:0, TotalRows:0, Features:0, TileRows:0, TilesPerPage:0, TileCount:0, PageHashes:List.New(),
+        Cache:List.New(), CacheLimit:0, CacheElements:0, MaxReadCalls:0, MaxReadBytes:0, ReadCalls:0, ReadBytes:0,
+        Parsed:0, Decodes:0, Hits:0, Evictions:0, Closed:0, Running:false, Rows:0, Input:List.New(), Output:List.New(),
+        NextPage:0, NextColumn:0, WorkDone:0, Room:0, MaxTotalWork:0, MaxTileWork:0 };
+}
+pub fn OpenPagedProjection(path:string,manifest:PagedTensorManifest,canonical:string,expectedManifestSha:string,budget:PagedTileBudget)->PagedProjectionSession {
+    const s=Empty(); const code=s.Admit(path,manifest,canonical,expectedManifestSha,budget);
+    if (code!="") { s.Error=code; }
+    return s;
+}

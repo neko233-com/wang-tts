@@ -9,6 +9,13 @@ fn FiniteValue(value: float64) -> bool {
 fn BadResult(code: string) -> Tiled.DenseTileResult {
     return new Tiled.DenseTileResult { Ok:false, Code:code, Rows:0, TotalColumns:0, FirstColumn:0, Columns:0, Values:List.New() };
 }
+// Pure numeric receipt shape/coverage check shared by raw and sealed paged
+// projection paths. It is not a file/model identity or digest proof.
+pub fn MatchesDenseTileReceipt(tile:Tiled.DenseTileResult,rows:int32,totalColumns:int64,firstColumn:int64,columns:int32)->bool {
+    return tile.Ok && tile.Code=="" && tile.Rows==rows && tile.TotalColumns==totalColumns &&
+        tile.FirstColumn==firstColumn && tile.Columns==columns &&
+        tile.Values.Len() as int64==rows as int64*columns as int64;
+}
 pub class ProjectionSession {
     Ok: bool;
     Code: string;
@@ -60,9 +67,7 @@ pub class ProjectionSession {
             self.Input,biasTile,self.Rows,self.InputFeatures,self.TotalColumns,self.NextColumn,tileRows,
             self.MaxHeaderBytes,self.MaxTensors,activeBudget,self.MaxTileWork);
         if (!tile.Ok) { return tile.Code; }
-        if (tile.Code!="" || tile.Rows!=self.Rows || tile.TotalColumns!=self.TotalColumns ||
-            tile.FirstColumn!=self.NextColumn || tile.Columns!=tileRows ||
-            tile.Values.Len() as int64!=self.Rows as int64*tileRows as int64) { return "TileReceiptMismatch"; }
+        if (!MatchesDenseTileReceipt(tile,self.Rows,self.TotalColumns,self.NextColumn,tileRows)) { return "TileReceiptMismatch"; }
         // Commit only after the whole local numerical tile succeeded.
         for row in 0..self.Rows {
             for column in 0..tileRows {
