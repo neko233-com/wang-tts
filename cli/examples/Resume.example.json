@@ -1,0 +1,12 @@
+{
+  "format": "WangTtsResume1",
+  "producerSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "records": [
+    {
+      "jobId": "one",
+      "conditionSha256": "c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052",
+      "pcmSha256": "5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b",
+      "pcmBytes": 16
+    }
+  ]
+}

@@ -2,6 +2,7 @@ import OperatingSystem;
 import FileSystem;
 import "./BatchPlan.wang" as BatchPlan;
 import "./InspectPcm.wang" as Inspection;
+import "./ResumePlan.wang" as Resume;
 import JsonWire;
 
 fn Emit(result: json) {
@@ -14,7 +15,25 @@ fn main() {
         const capabilities = BatchPlan.Capabilities();
         Json.Put(capabilities,"inspectPcm",Json.FromBool(true));
         Json.Put(capabilities,"maxPcmInspectionBytes",Json.FromI64(1048576));
+        Json.Put(capabilities,"resume",Json.FromBool(true));
+        Json.Put(capabilities,"verifyReuse",Json.FromBool(true));
+        Json.Put(capabilities,"maxCheckpointBytes",Json.FromI64(1048576));
         Io.Println(Json.Stringify(capabilities));
+        return;
+    }
+    if (args.Len() > 0 && (args.Get(0) == "resume" || args.Get(0) == "verify-reuse")) {
+        const reuse = args.Get(0) == "verify-reuse";
+        if ((!reuse && args.Len() != 4) || (reuse && args.Len() != 6)) {
+            Emit(Resume.InputRefusal(reuse,"Usage")); return;
+        }
+        const producer = args.Get(3);
+        if (!Resume.ValidProducer(producer)) { Emit(Resume.InputRefusal(reuse,"InvalidProducer")); return; }
+        const manifest = FileSystem.read_byte_buf_limited(args.Get(1),1048576);
+        if (!manifest.ok) { Emit(Resume.InputRefusal(reuse,"ManifestReadFailed")); return; }
+        const checkpoint = FileSystem.read_byte_buf_limited(args.Get(2),1048576);
+        if (!checkpoint.ok) { Emit(Resume.InputRefusal(reuse,"CheckpointReadFailed")); return; }
+        if (reuse) { Emit(Resume.VerifyReuseFile(manifest.data,checkpoint.data,producer,args.Get(4),args.Get(5))); }
+        else { Emit(Resume.PlanResume(manifest.data,checkpoint.data,producer)); }
         return;
     }
     if (args.Len() > 0 && args.Get(0) == "inspect-pcm") {

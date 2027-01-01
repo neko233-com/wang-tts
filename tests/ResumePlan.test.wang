@@ -1,0 +1,79 @@
+import "../cli/ResumePlan.wang" as Resume;
+
+fn Producer() -> string { return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; }
+fn Condition() -> string { return "c10610636465300baceef771b7e9b70faef17203cdc3b59db7f842f1d46b0052"; }
+fn PcmSha() -> string { return "5cb7baa923255955557c7cac84344f69c551c8aa6102560dac677736f9713e7b"; }
+fn Job(id: string,emotion: string) -> string {
+    return r#"{"id":""# + id + r#"","voiceId":"hero","voiceRevision":"r1","text":"测试","emotion":""# + emotion +
+        r#"","ratePermille":1000,"pitchCents":0,"seed":42,"sampleRate":16000,"channels":1,"maxDurationMs":100}"#;
+}
+fn Manifest() -> bytes {
+    return (r#"{"format":"WangTtsBatch1","maxJobPcmBytes":6400,"maxBatchPcmBytes":25600,"voice":{"id":"hero","revision":"r1","provenance":"SyntheticDesign","locale":"zh-CN","timbre":"Bright"},"jobs":["# +
+        Job("one","Happy")+","+Job("two","Sad")+","+Job("three","Happy")+","+Job("four","Happy")+r#"]}"#).AsBytes();
+}
+fn Record(id: string,condition: string,size: int64) -> string {
+    return r#"{"jobId":""#+id+r#"","conditionSha256":""#+condition+r#"","pcmSha256":""#+PcmSha()+r#"","pcmBytes":"#+ToString(size)+r#"}"#;
+}
+fn Checkpoint(records: string) -> bytes {
+    return (r#"{"format":"WangTtsResume1","producerSha256":""#+Producer()+r#"","records":["#+records+r#"]}"#).AsBytes();
+}
+fn PlanRefused(result: json,code: string) {
+    Assert(!Json.AsBool(Json.Get(result,"ok"))); AssertEq(Json.AsString(Json.Get(result,"code")),code);
+    AssertEq(Json.Len(Json.Get(result,"jobs")),0); AssertEq(Json.AsI64(Json.Get(result,"plannedCount")),0);
+    AssertEq(Json.AsString(Json.Get(result,"producerSha256")),"");
+}
+fn ReuseRefused(result: json,code: string) {
+    Assert(!Json.AsBool(Json.Get(result,"ok"))); AssertEq(Json.AsString(Json.Get(result,"code")),code);
+    AssertEq(Json.AsString(Json.Get(result,"jobId")),""); AssertEq(Json.AsString(Json.Get(result,"producerSha256")),"");
+    AssertEq(Json.AsString(Json.Get(result,"conditionSha256")),""); AssertEq(Json.AsString(Json.Get(result,"pcmSha256")),"");
+    AssertEq(Json.AsI64(Json.Get(result,"pcmBytes")),0);
+}
+@Test
+fn OrderedPendingStaleCheckRequiredAndOrphan() {
+    const cp = Checkpoint(Record("one",Condition(),16)+","+Record("two",Condition(),16)+","+
+        Record("four",Condition(),6404)+","+Record("retired",Condition(),16));
+    const r = Resume.PlanResume(Manifest(),cp,Producer());
+    Assert(Json.AsBool(Json.Get(r,"ok")));
+    AssertEq(Json.AsI64(Json.Get(r,"plannedCount")),4);
+    AssertEq(Json.AsI64(Json.Get(r,"pendingCount")),1);
+    AssertEq(Json.AsI64(Json.Get(r,"staleCount")),2);
+    AssertEq(Json.AsI64(Json.Get(r,"artifactCheckRequiredCount")),1);
+    AssertEq(Json.AsI64(Json.Get(r,"orphanedCount")),1);
+    AssertEq(Json.AsString(Json.Get(r,"jobs[0].state")),"ArtifactCheckRequired");
+    AssertEq(Json.AsString(Json.Get(r,"jobs[0].expectedPcmSha256")),PcmSha());
+    AssertEq(Json.AsI64(Json.Get(r,"jobs[0].expectedPcmBytes")),16);
+    AssertEq(Json.AsString(Json.Get(r,"jobs[1].state")),"StaleCondition");
+    AssertEq(Json.AsString(Json.Get(r,"jobs[2].state")),"Pending");
+    AssertEq(Json.AsString(Json.Get(r,"jobs[3].state")),"StaleExtent");
+    AssertEq(Json.AsString(Json.Get(r,"jobs[3].expectedPcmSha256")),"");
+    AssertEq(Json.AsI64(Json.Get(r,"jobs[3].expectedPcmBytes")),0);
+}
+@Test
+fn ActualRawArtifactMatchesOnlyExactBytesAndCurrentCondition() {
+    const cp = Checkpoint(Record("one",Condition(),16)+","+Record("two",Condition(),16));
+    const pcm = Crypto.HexDecodeBytes("00000000000000400000008000000000");
+    const r = Resume.VerifyReuse(Manifest(),cp,Producer(),"one",pcm);
+    Assert(Json.AsBool(Json.Get(r,"ok")));
+    AssertEq(Json.AsString(Json.Get(r,"format")),"WangTtsArtifactReuse1");
+    AssertEq(Json.AsString(Json.Get(r,"jobId")),"one");
+    AssertEq(Json.AsString(Json.Get(r,"producerSha256")),Producer());
+    AssertEq(Json.AsString(Json.Get(r,"conditionSha256")),Condition());
+    AssertEq(Json.AsString(Json.Get(r,"pcmSha256")),PcmSha());
+    AssertEq(Json.AsI64(Json.Get(r,"pcmBytes")),16);
+    ReuseRefused(Resume.VerifyReuse(Manifest(),cp,Producer(),"one",Bytes.New(16)),"ArtifactMismatch");
+    ReuseRefused(Resume.VerifyReuse(Manifest(),cp,Producer(),"one",Bytes.New(12)),"ArtifactMismatch");
+    ReuseRefused(Resume.VerifyReuse(Manifest(),cp,Producer(),"two",pcm),"Reuse:StaleCondition");
+    ReuseRefused(Resume.VerifyReuse(Manifest(),cp,Producer(),"three",pcm),"Reuse:Pending");
+    ReuseRefused(Resume.VerifyReuse(Manifest(),cp,Producer(),"unknown",pcm),"JobNotFound");
+}
+@Test
+fn MalformedDuplicateProducerAndLateRecordAtomicRefusal() {
+    const cp = Checkpoint(Record("one",Condition(),16));
+    PlanRefused(Resume.PlanResume(Manifest(),cp,"bad"),"InvalidProducer");
+    PlanRefused(Resume.PlanResume(Manifest(),cp,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),"ProducerMismatch");
+    PlanRefused(Resume.PlanResume(Manifest(),Checkpoint(Record("one",Condition(),16)+","+Record("one",Condition(),16)),Producer()),"DuplicateCheckpointJob");
+    PlanRefused(Resume.PlanResume(Manifest(),Checkpoint(Record("one",Condition(),16)+","+Record("late","bad",16)),Producer()),"InvalidCheckpointRecord");
+    PlanRefused(Resume.PlanResume(Manifest(),cp.AsString().Replace(r#""pcmBytes":16"#,r#""pcmBytes":16.0"#).AsBytes(),Producer()),"InvalidCheckpointInteger");
+    PlanRefused(Resume.PlanResume(Manifest(),cp.AsString().Replace(r#""pcmBytes":16"#,r#""pcmBytes":16,"\u0070cmBytes":16"#).AsBytes(),Producer()),"InvalidCheckpointJson");
+    PlanRefused(Resume.PlanResume(Manifest(),Bytes.New(1048577),Producer()),"CheckpointSize");
+}

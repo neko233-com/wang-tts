@@ -1,0 +1,202 @@
+import JsonWire;
+import FileSystem;
+import "./BatchPlan.wang" as BatchPlan;
+import "./InspectPcm.wang" as Inspection;
+
+fn S(value: json,key: string) -> string { return Json.AsString(Json.Get(value,key)); }
+fn N(value: json,key: string) -> int64 { return Json.AsI64(Json.Get(value,key)); }
+fn HasString(value: json,key: string) -> bool { return Json.Type(Json.Get(value,key)) == "string"; }
+fn HasInt(value: json,key: string) -> bool { return Json.Type(Json.Get(value,key)) == "int"; }
+
+pub fn ValidProducer(value: string) -> bool {
+    if (value.Len() != 64) { return false; }
+    const data = value.AsBytes();
+    if (data.Len() != 64) { return false; }
+    for i in 0..64 {
+        const c = data[i];
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { return false; }
+    }
+    return true;
+}
+fn ValidId(value: string) -> bool {
+    if (value.Len() < 1 || value.Len() > 96) { return false; }
+    const data = value.AsBytes();
+    if (data.Len() < 1 || data.Len() > 96) { return false; }
+    for i in 0..data.Len() {
+        const c = data[i];
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 45 || c == 95 || c == 46)) { return false; }
+    }
+    return true;
+}
+fn ResumeRefusal(code: string) -> json {
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsResumePlan1"));
+    Json.Put(r,"ok",Json.FromBool(false)); Json.Put(r,"code",Json.FromString(code));
+    Json.Put(r,"producerSha256",Json.FromString(""));
+    Json.Put(r,"plannedCount",Json.FromI64(0)); Json.Put(r,"pendingCount",Json.FromI64(0));
+    Json.Put(r,"staleCount",Json.FromI64(0)); Json.Put(r,"artifactCheckRequiredCount",Json.FromI64(0));
+    Json.Put(r,"orphanedCount",Json.FromI64(0)); Json.Put(r,"jobs",Json.Array());
+    return r;
+}
+fn ReuseRefusal(code: string) -> json {
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsArtifactReuse1"));
+    Json.Put(r,"ok",Json.FromBool(false)); Json.Put(r,"code",Json.FromString(code));
+    Json.Put(r,"jobId",Json.FromString("")); Json.Put(r,"producerSha256",Json.FromString(""));
+    Json.Put(r,"conditionSha256",Json.FromString("")); Json.Put(r,"pcmSha256",Json.FromString(""));
+    Json.Put(r,"pcmBytes",Json.FromI64(0));
+    return r;
+}
+pub fn InputRefusal(reuse: bool,code: string) -> json {
+    var fixed = "Usage";
+    if (code == "ManifestReadFailed" || code == "CheckpointReadFailed" || code == "InvalidProducer") { fixed = code; }
+    if (reuse) { return ReuseRefusal(fixed); }
+    return ResumeRefusal(fixed);
+}
+fn FindRecord(records: json,jobId: string) -> int32 {
+    for i in 0..(Json.Len(records) as int32) {
+        if (S(Json.Get(records,"["+ToString(i)+"]"),"jobId") == jobId) { return i; }
+    }
+    return -1;
+}
+
+// Pure metadata plan: never open an artifact, and never mark one verified.
+// Caller checkpoint contains only bounded opaque identifiers and digests.
+pub fn PlanResume(manifest: bytes,checkpoint: bytes,expectedProducerSha256: string) -> json {
+    if (!ValidProducer(expectedProducerSha256)) { return ResumeRefusal("InvalidProducer"); }
+    const plan = BatchPlan.PlanManifest(manifest);
+    if (!Json.AsBool(Json.Get(plan,"ok"))) { return ResumeRefusal("BatchPlan:"+S(plan,"code")); }
+    if (checkpoint.Len() < 1 || checkpoint.Len() > 1048576) { return ResumeRefusal("CheckpointSize"); }
+    const scan = JsonWire.scan_unique_keys_window(checkpoint,0,checkpoint.Len(),1048576,4,8192,8);
+    if (!scan.ok) { return ResumeRefusal("InvalidCheckpointJson"); }
+    for i in 0..scan.tokens.Len() {
+        const token = scan.tokens.Get(i);
+        if (token.kind == "number" && !JsonWire.read_i64_window(scan.data,token.start,token.end-token.start).ok) {
+            return ResumeRefusal("InvalidCheckpointInteger");
+        }
+    }
+    const doc = Json.Parse(scan.data.AsString());
+    if (Json.Type(doc) != "object" || Json.Len(doc) != 3 || !HasString(doc,"format") ||
+        !HasString(doc,"producerSha256") || Json.Type(Json.Get(doc,"records")) != "array") {
+        return ResumeRefusal("CheckpointShape");
+    }
+    if (S(doc,"format") != "WangTtsResume1") { return ResumeRefusal("UnsupportedCheckpointFormat"); }
+    if (!ValidProducer(S(doc,"producerSha256")) || S(doc,"producerSha256") != expectedProducerSha256) {
+        return ResumeRefusal("ProducerMismatch");
+    }
+    const records = Json.Get(doc,"records");
+    const count = Json.Len(records);
+    if (count > 256) { return ResumeRefusal("CheckpointCount"); }
+    const seen: List<string> = List.New();
+    for i in 0..(count as int32) {
+        const record = Json.Get(records,"["+ToString(i)+"]");
+        if (Json.Type(record) != "object" || Json.Len(record) != 4 ||
+            !HasString(record,"jobId") || !HasString(record,"conditionSha256") ||
+            !HasString(record,"pcmSha256") || !HasInt(record,"pcmBytes")) {
+            return ResumeRefusal("CheckpointRecordShape");
+        }
+        const id = S(record,"jobId"); const size = N(record,"pcmBytes");
+        if (!ValidId(id) || !ValidProducer(S(record,"conditionSha256")) ||
+            !ValidProducer(S(record,"pcmSha256")) || size < 4 || size > 1048576 || size % 4 != 0) {
+            return ResumeRefusal("InvalidCheckpointRecord");
+        }
+        for j in 0..seen.Len() {
+            if (seen.Get(j) == id) { return ResumeRefusal("DuplicateCheckpointJob"); }
+        }
+        seen.Push(id);
+    }
+
+    const rows = Json.Get(plan,"jobs");
+    // Identical already-validated manifest bytes: row order and IDs correspond
+    // exactly to the admitted plan. No arbitrary paths or caller field names.
+    const jobs = Json.Get(Json.Parse(manifest.AsString()),"jobs");
+    const resultRows = Json.Array();
+    var pending: int64 = 0; var stale: int64 = 0; var required: int64 = 0; var matched: int64 = 0;
+    for i in 0..(Json.Len(rows) as int32) {
+        const path = "["+ToString(i)+"]";
+        const row = Json.Get(rows,path);
+        const job = Json.Get(jobs,path);
+        const id = S(row,"jobId"); const condition = S(row,"conditionSha256"); const limit = N(row,"maxPcmBytes");
+        if (S(job,"id") != id) { return ResumeRefusal("PlanRowMismatch"); }
+        const index = FindRecord(records,id);
+        var state = "Pending"; var expectedSha = ""; var expectedBytes: int64 = 0;
+        if (index < 0) { pending += 1; }
+        else {
+            matched += 1;
+            const record = Json.Get(records,"["+ToString(index)+"]");
+            const size = N(record,"pcmBytes");
+            if (S(record,"conditionSha256") != condition) { state = "StaleCondition"; stale += 1; }
+            else if (size > limit || size % (N(job,"channels")*4) != 0) { state = "StaleExtent"; stale += 1; }
+            else {
+                state = "ArtifactCheckRequired"; required += 1;
+                expectedSha = S(record,"pcmSha256"); expectedBytes = size;
+            }
+        }
+        const entry = Json.Object();
+        Json.Put(entry,"jobId",Json.FromString(id)); Json.Put(entry,"conditionSha256",Json.FromString(condition));
+        Json.Put(entry,"state",Json.FromString(state));
+        Json.Put(entry,"expectedPcmSha256",Json.FromString(expectedSha));
+        Json.Put(entry,"expectedPcmBytes",Json.FromI64(expectedBytes));
+        Json.Put(entry,"maxPcmBytes",Json.FromI64(limit));
+        Json.Push(resultRows,entry);
+    }
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsResumePlan1"));
+    Json.Put(r,"ok",Json.FromBool(true)); Json.Put(r,"code",Json.FromString(""));
+    Json.Put(r,"producerSha256",Json.FromString(expectedProducerSha256));
+    Json.Put(r,"plannedCount",Json.FromI64(Json.Len(rows))); Json.Put(r,"pendingCount",Json.FromI64(pending));
+    Json.Put(r,"staleCount",Json.FromI64(stale)); Json.Put(r,"artifactCheckRequiredCount",Json.FromI64(required));
+    Json.Put(r,"orphanedCount",Json.FromI64(count-matched)); Json.Put(r,"jobs",resultRows);
+    return r;
+}
+
+class ReuseSelection {
+    Ok: bool; Code: string; JobId: string; ConditionSha256: string; PcmSha256: string; PcmBytes: int64;
+}
+fn Denied(code: string) -> ReuseSelection {
+    return new ReuseSelection { Ok: false, Code: code, JobId: "", ConditionSha256: "", PcmSha256: "", PcmBytes: 0 };
+}
+fn SelectReuse(manifest: bytes,checkpoint: bytes,producer: string,jobId: string) -> ReuseSelection {
+    if (!ValidId(jobId)) { return Denied("JobNotFound"); }
+    const plan = PlanResume(manifest,checkpoint,producer);
+    if (!Json.AsBool(Json.Get(plan,"ok"))) { return Denied("Resume:"+S(plan,"code")); }
+    const rows = Json.Get(plan,"jobs");
+    const index = FindRecord(rows,jobId);
+    if (index < 0) { return Denied("JobNotFound"); }
+    const row = Json.Get(rows,"["+ToString(index)+"]");
+    if (S(row,"state") != "ArtifactCheckRequired") { return Denied("Reuse:"+S(row,"state")); }
+    return new ReuseSelection { Ok: true, Code: "", JobId: jobId,
+        ConditionSha256: S(row,"conditionSha256"), PcmSha256: S(row,"expectedPcmSha256"),
+        PcmBytes: N(row,"expectedPcmBytes") };
+}
+fn Finish(selected: ReuseSelection,producer: string,inspection: json) -> json {
+    if (!Json.AsBool(Json.Get(inspection,"ok"))) { return ReuseRefusal("Pcm:"+S(inspection,"code")); }
+    if (S(inspection,"jobId") != selected.JobId || S(inspection,"conditionSha256") != selected.ConditionSha256 ||
+        N(inspection,"pcmBytes") != selected.PcmBytes || S(inspection,"pcmSha256") != selected.PcmSha256) {
+        return ReuseRefusal("ArtifactMismatch");
+    }
+    const r = Json.Object();
+    Json.Put(r,"format",Json.FromString("WangTtsArtifactReuse1"));
+    Json.Put(r,"ok",Json.FromBool(true)); Json.Put(r,"code",Json.FromString(""));
+    Json.Put(r,"jobId",Json.FromString(selected.JobId)); Json.Put(r,"producerSha256",Json.FromString(producer));
+    Json.Put(r,"conditionSha256",Json.FromString(selected.ConditionSha256));
+    Json.Put(r,"pcmSha256",Json.FromString(selected.PcmSha256)); Json.Put(r,"pcmBytes",Json.FromI64(selected.PcmBytes));
+    return r;
+}
+pub fn VerifyReuse(manifest: bytes,checkpoint: bytes,producer: string,jobId: string,pcm: bytes) -> json {
+    const selected = SelectReuse(manifest,checkpoint,producer,jobId);
+    if (!selected.Ok) { return ReuseRefusal(selected.Code); }
+    if (pcm.Len() as int64 != selected.PcmBytes) { return ReuseRefusal("ArtifactMismatch"); }
+    return Finish(selected,producer,Inspection.InspectPcm(manifest,jobId,pcm,0));
+}
+pub fn VerifyReuseFile(manifest: bytes,checkpoint: bytes,producer: string,jobId: string,path: string) -> json {
+    const selected = SelectReuse(manifest,checkpoint,producer,jobId);
+    if (!selected.Ok) { return ReuseRefusal(selected.Code); }
+    // Only now read the explicitly provided path via the proven bounded reader.
+    // It is deliberately never inferred from the checkpoint.
+    const input = FileSystem.read_byte_buf_limited(path,selected.PcmBytes);
+    if (!input.ok) { return ReuseRefusal("ArtifactReadFailed"); }
+    if (input.data.Len() as int64 != selected.PcmBytes) { return ReuseRefusal("ArtifactMismatch"); }
+    return Finish(selected,producer,Inspection.InspectPcm(manifest,jobId,input.data,0));
+}

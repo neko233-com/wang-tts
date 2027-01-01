@@ -59,7 +59,7 @@
 
 `RunGroupedTransformerBlock` 真正组合有界多头 GQA 模型数值层：每头 Q/K RMSNorm、共享显式 RoPE 相位、因果注意力、SwiGLU 残差，以及每次新分配的完整旋转 K/未旋转 V，实现调用方持有的增量缓存数值一致；不修改先前缓存，失败无部分结果。官方 Wang1.1.0 macOS ARM64 CWANG=0 直接严格38/5/0，3 个全量、增量及拒绝合成用例分别 VM/WBC/Native 各3/3。另一个单 token、4 查询头/2 KV 头本地公共入口样例分别通过 Source VM/WBC/Native 各1/1，包入口247函数/19模块、样例256/20，严格所有权零诊断；独立缓存及输出数值、135 元素/76 乘加预算及134元素拒绝。详见 [GQA 参考层](docs/GroupedTransformerBlock.md)。仅参考 Qwen 数值结构，不代表真实模型权重、完整维度、MRoPE 生成、缓存分页/会话身份、语音或性能验收。
 
-## Agent 本地批量规划和客观 PCM 检查 CLI
+## Agent 本地批量规划、客观 PCM 检查和断点续跑 CLI
 
 详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：
 
@@ -70,4 +70,4 @@ CWANG=0 wang build-bin cli/Main.wang --backend native --no-plugins -o build-nati
 ./build-native/wang-tts plan cli/examples/Batch.example.json
 ```
 
-请使用自己专用的新输出目录。`plan` 只读取明确提供的有界本地清单，重复 ID、非法格式、预算超限和不支持的命令原子拒绝；输出结构化任务计划及确定性的非保密条件指纹，不输出台词或音色描述。不执行语音合成、ASR、模型推理或联网。`inspect-pcm <batch-manifest> <job-id> <raw-q31-file> <silence-abs-q31>` 对明确提供的有界原始 PCM 文件计算字节 SHA256 和客观 Q31 指标，绑定已校验的任务条件，不代表音色、台词、提供方或语义正确性。详见 [PCM 检查契约](docs/PcmInspection.md)。本轮新增 9 项模块测试、8 项真实源码 CLI 进程、一次本地原生构建、6 项独立原生进程验收（5 项源码输出一致及 1 项原有 plan 兼容性校验）；未重复旧套件或发布二进制。此前实际 Wang 1.1.0 macOS ARM64 CWANG=0：12 项模块增量测试、9 项真实源码 CLI 进程通过，另一次原生 Mach-O 可执行文件构建及 6 项独立原生进程验收通过，输出 JSON 与源码逐字节一致，退出码也一致。临时二进制已清理，未发布可执行程序、安装或验证其他平台及真实语音。
+请使用自己专用的新输出目录。`plan` 只读取明确提供的有界本地清单，重复 ID、非法格式、预算超限和不支持的命令原子拒绝；输出结构化任务计划及确定性的非保密条件指纹，不输出台词或音色描述。不执行语音合成、ASR、模型推理或联网。`inspect-pcm <batch-manifest> <job-id> <raw-q31-file> <silence-abs-q31>` 对明确提供的有界原始 PCM 文件计算字节 SHA256 和客观 Q31 指标，绑定已校验的任务条件，不代表音色、台词、提供方或语义正确性。详见 [PCM 检查契约](docs/PcmInspection.md)。新增只读 `resume` / `verify-reuse` 使用调用方明确持有的有界 checkpoint、独立预期 producer 命名空间、任务条件及实际重新计算的 PCM 字节 SHA；元数据相符仅列为待检查，不代表已验证，不自动写入缓存、执行合成或验证提供方。详见 [断点续跑契约和样例](docs/ResumeCli.md)。实际新增 9 项模块执行、9 项源码 CLI 进程、一次原生构建和 7 项独立原生进程（6 项源码输出一致，1 项原有检查兼容性验证），未重复旧套件。本轮新增 9 项模块测试、8 项真实源码 CLI 进程、一次本地原生构建、6 项独立原生进程验收（5 项源码输出一致及 1 项原有 plan 兼容性校验）；未重复旧套件或发布二进制。此前实际 Wang 1.1.0 macOS ARM64 CWANG=0：12 项模块增量测试、9 项真实源码 CLI 进程通过，另一次原生 Mach-O 可执行文件构建及 6 项独立原生进程验收通过，输出 JSON 与源码逐字节一致，退出码也一致。临时二进制已清理，未发布可执行程序、安装或验证其他平台及真实语音。
