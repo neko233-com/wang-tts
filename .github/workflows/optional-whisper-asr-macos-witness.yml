@@ -32,7 +32,8 @@ jobs:
           MODEL_BYTES=77691713
           MODEL_SHA="be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
           MODEL_SHA1="bd577a113a864445d4c299885e0cb97d4ba92b5f"
-          HOSTS={"huggingface.co","cas-bridge.xethub.hf.co","cdn-lfs.huggingface.co","cdn-lfs-us-1.huggingface.co"}
+          CDN_HOST="us.aws.cdn.hf.co"
+          CDN_PATH="/xet-bridge-us/641ab5d15d107c5c5f346372/518970a29bedb265f23ac48d486ddbc63bedffd90967b10140ae5ac61243acf3"
           PHRASE="The blue lantern glows beside the river."
           DISK_CAP=512*1024*1024
           class Refusal(Exception):pass
@@ -153,17 +154,22 @@ jobs:
               return {"commit":SOURCE,"tree":TREE,"manifest_sha256":MANIFEST_SHA,"manifest_bytes":len(manifest),"files":len(lines),"source_bytes":total}
           def url_ok(url):
               p=urllib.parse.urlsplit(url)
-              need(p.scheme=="https" and p.hostname in HOSTS and p.port in (None,443) and p.username is None and p.password is None and not p.fragment,"model-redirect")
+              need(p.scheme=="https" and p.port in (None,443) and p.username is None and p.password is None and not p.fragment,"model-redirect")
+              if url==MODEL_URL:return "origin"
+              need(p.hostname==CDN_HOST and p.path==CDN_PATH and bool(p.query),"model-redirect")
+              return "cdn"
           class Redirect(urllib.request.HTTPRedirectHandler):
-              max_redirections=4
+              max_redirections=1
               max_repeats=1
               def redirect_request(self,req,fp,code,msg,headers,newurl):
-                  url_ok(newurl);return super().redirect_request(req,fp,code,msg,headers,newurl)
+                  need(req.full_url==MODEL_URL and code==302 and url_ok(newurl)=="cdn","model-redirect")
+                  need(headers.get("x-linked-size")==str(MODEL_BYTES) and headers.get("x-linked-etag")==('"'+MODEL_SHA+'"'),"model-redirect-identity")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
           def model_acquire(p):
               url_ok(MODEL_URL);op=urllib.request.build_opener(urllib.request.ProxyHandler({}),Redirect())
               deadline=time.monotonic()+90;h=hashlib.sha256();h1=hashlib.sha1();n=0
               with op.open(urllib.request.Request(MODEL_URL,headers={"User-Agent":"WangTtsDeveloperWitness/1","Accept-Encoding":"identity"}),timeout=20) as r,p.open("xb") as f:
-                  url_ok(r.geturl());need(r.status==200 and r.headers.get("Content-Encoding","identity").lower()=="identity","model-response")
+                  need(url_ok(r.geturl())=="cdn" and r.status==200 and r.headers.get("Content-Length")==str(MODEL_BYTES) and r.headers.get("ETag")==('"518970a29bedb265f23ac48d486ddbc63bedffd90967b10140ae5ac61243acf3"') and r.headers.get("Content-Encoding","identity").lower()=="identity","model-response")
                   while b:=r.read(65536):
                       need(time.monotonic()<deadline,"model-deadline")
                       n+=len(b);need(n<=MODEL_BYTES,"model-extent");f.write(b);h.update(b);h1.update(b)
