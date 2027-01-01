@@ -1,0 +1,476 @@
+name: Optional Qwen Mandarin fictional expression contrast witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-qwen-reference
+  cancel-in-progress: false
+jobs:
+  local-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Admit exact public workflow and create owned script staging
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/wang-tts
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          python3.12 -I -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["id"]==1520327417 and r["private"] is False and r["default_branch"]=="main"'
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$owned"
+          test ! -L "$owned"
+      - name: Stage exact worker segment 1
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test ! -e "$owned/worker.py"
+          cat > "$owned/worker.py" <<'WANG_QWEN_WORKER_1'
+          import hashlib,json,math,os,pathlib,platform,re,selectors,shutil,signal,stat,subprocess,sys,tempfile,time,urllib.error,urllib.parse,urllib.request,wave,zipfile
+          SOURCE={"commit":"022e286b98fbec7e1e916cb940cdf532cd9f488e","tree":"33e4644dc5a698874fa035630d1878aa453b564c","files":37,"bytes":8554657,"max_blob":8044886,"manifest_bytes":3240,"manifest_sha256":"f82db7ffed0ae6f5c3aa9838a85177f9d449386e7db6e6cfcb2af3fbb760c84c","github_verification":"valid"}
+          DESIGN_REV="5ecdb67327fd37bb2e042aab12ff7391903235d3"
+          DESIGN_FILES=[["config.json",4421,"git","2c2c027c574a85c0d5a5d48e3cfed1a8a051ff9d"],["generation_config.json",245,"git","1872b16d4535564abf2db5d6debe6cddd82b7f2e"],["merges.txt",1671839,"git","20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0"],["model.safetensors",3833402552,"sha256","391e8db219f292c515297cdceeb43e4eae67cdde35fa57e79a6a8a532fca0522"],["preprocessor_config.json",127,"git","0525dd953bb9241912f7147666f0d535165d5d4f"],["speech_tokenizer/config.json",2336,"git","06cc8dc4c5ec8a1929086b71b98c313020d9268b"],["speech_tokenizer/configuration.json",76,"git","ab58e2eaf53cd14a1a2a7527d9261ceea93a24cd"],["speech_tokenizer/model.safetensors",682293092,"sha256","836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"],["speech_tokenizer/preprocessor_config.json",234,"git","ba40914f4f49ab98a8ca545d4892ef7291a39592"],["tokenizer_config.json",7344,"git","6ff9fd60cc623bb54bbd603cbd418c97a11528d7"],["vocab.json",2776833,"git","4783fe10ac3adce15ac8f358ef5462739852c569"]]
+          ASR_REV="169d4a4341b33bc18d8881c4b69c2e104e1cc0af"
+          LFS_REDIRECTS={"Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign/model.safetensors":{"host":"us.aws.cdn.hf.co","path":"/xet-bridge-us/6970949b13cfabf70b30255e/203bea069f552a711bb279a744c3dfc87340e26d2c60d16338531b02b5b55357","commit":"5ecdb67327fd37bb2e042aab12ff7391903235d3","linked_size":"3833402552","linked_etag":"\"391e8db219f292c515297cdceeb43e4eae67cdde35fa57e79a6a8a532fca0522\"","xet_hash":"203bea069f552a711bb279a744c3dfc87340e26d2c60d16338531b02b5b55357"},"Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign/speech_tokenizer/model.safetensors":{"host":"us.aws.cdn.hf.co","path":"/xet-bridge-us/6970949b13cfabf70b30255e/2770552d9ac6119e00cc15f368f2e08a4ae4787b1f94234e639af510f8eb2ea0","commit":"5ecdb67327fd37bb2e042aab12ff7391903235d3","linked_size":"682293092","linked_etag":"\"836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258\"","xet_hash":"2770552d9ac6119e00cc15f368f2e08a4ae4787b1f94234e639af510f8eb2ea0"},"openai/whisper-tiny/model.safetensors":{"host":"us.aws.cdn.hf.co","path":"/xet-bridge-us/63314bb6acb6472115aa55a9/de70b2cacb80b4c0e91f8e8c5c32e8004ed0b10a8cb13d9385b1afeb93ec14cc","commit":"169d4a4341b33bc18d8881c4b69c2e104e1cc0af","linked_size":"151061672","linked_etag":"\"7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395\"","xet_hash":"de70b2cacb80b4c0e91f8e8c5c32e8004ed0b10a8cb13d9385b1afeb93ec14cc"},"csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/model.int8.onnx":{"host":"us.aws.cdn.hf.co","path":"/xet-bridge-us/6697e8e13ecf7c46ebb4242b/c45ba1d6a13329c4aca1dc118cabdc643ca09cb8192abb979648dd68f9917323","commit":"6a65851692da9706cbddfac66ea9b96ebb1dee21","linked_size":"239233841","linked_etag":"\"c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51\"","xet_hash":"c45ba1d6a13329c4aca1dc118cabdc643ca09cb8192abb979648dd68f9917323"}}
+          ASR_FILES=[["added_tokens.json",34604,"git","e3d256c988462aa153dcabe2aa38b8e9b436c06f"],["config.json",1983,"git","417aa9de49a132dd3eb6a56d3be2718b15f08917"],["generation_config.json",3747,"git","4b26dd66b8f7bca37d851d259fdc118315cacc62"],["merges.txt",493869,"git","6038932a2a1f09a66991b1c2adae0d14066fa29e"],["model.safetensors",151061672,"sha256","7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395"],["normalizer.json",52666,"git","dd6ae819ad738ac1a546e9f9282ef325c33b9ea0"],["preprocessor_config.json",184990,"git","c2048dfa9fd94a052e62e908d2c4dfb18534b4d2"],["special_tokens_map.json",2194,"git","bf69932dca4b3719b59fdd8f6cc1978109509f6c"],["tokenizer.json",2480466,"git","1e95340ff836fad1b5932e800fb7b8c5e6d78a74"],["tokenizer_config.json",282683,"git","d13b786c04765fb1a06492b53587752cd67665ea"],["vocab.json",835550,"git","d7016e21da8776c8a9d577d0f559600f09a240eb"]]
+          WHEELS=[
+          {"name":"accelerate","version":"1.12.0","filename":"accelerate-1.12.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/9f/d2/c581486aa6c4fbd7394c23c47b83fa1a919d34194e16944241daf9e762dd/accelerate-1.12.0-py3-none-any.whl","sha256":"3e2091cd341423207e2f084a6654b1efcd250dc326f2a37d6dde446e07cabb11","bytes":380935,"license_metadata":"Apache"},
+          {"name":"audioread","version":"3.1.0","filename":"audioread-3.1.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/7e/16/fbe8e1e185a45042f7cd3a282def5bb8d95bb69ab9e9ef6a5368aa17e426/audioread-3.1.0-py3-none-any.whl","sha256":"b30d1df6c5d3de5dcef0fb0e256f6ea17bdcf5f979408df0297d8a408e2971b4","bytes":23143,"license_metadata":"MIT"},
+          {"name":"certifi","version":"2026.11.20","filename":"certifi-2026.11.20-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl","sha256":"7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f","bytes":127913,"license_metadata":"MPL-2.0"},
+          {"name":"cffi","version":"2.1.1","filename":"cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl","url":"https://files.pythonhosted.org/packages/b1/db/dceb9dd5b231e1da801793f8acc9f3c52a7e1afe40bb1aae37e02b0faad5/cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl","sha256":"c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf","bytes":221822,"license_metadata":"MIT-0"},
+          {"name":"charset-normalizer","version":"3.5.3","filename":"charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl","url":"https://files.pythonhosted.org/packages/67/92/6db11254f4009dd980e17473a0ee4a4b54945df4d8346af4bef8999ab85a/charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl","sha256":"e5e4785d8a0adeadfbdf75f4efc357911842674651cbafd7e97f69b11ec3cbc6","bytes":257134,"license_metadata":"MIT"},
+          {"name":"cloudpickle","version":"3.1.3","filename":"cloudpickle-3.1.3-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/a4/42/3b121b42b114919ffc6195a81c1c7065a465f62f46477fbdb87a07699e51/cloudpickle-3.1.3-py3-none-any.whl","sha256":"1654f4f18e416447210a63c5c25a135d65a292156aa5fa519dfa4baf7726dddb","bytes":22399,"license_metadata":"BSD-3-Clause"},
+          {"name":"coloredlogs","version":"15.0.2","filename":"coloredlogs-15.0.2-py2.py3-none-any.whl","url":"https://files.pythonhosted.org/packages/6b/34/acf6d4eecfe5bcf69a19683eef5e1afc4cd1072f65583e1189ab8d903bbe/coloredlogs-15.0.2-py2.py3-none-any.whl","sha256":"1b36ffc4103ce4ff3ad35c4d442b5d536f9352663eaf3e84756bb2f3470a9afb","bytes":46014,"license_metadata":"MIT"},
+          {"name":"decorator","version":"5.3.2","filename":"decorator-5.3.2-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/c0/bb/03ad4489fe19a410fe0065bbfb5424d28455eac9115e9cee7a56b6b1ec37/decorator-5.3.2-py3-none-any.whl","sha256":"d3fb2a434ac31e231d14175ecbda823d83f26b7e45270cd7cd4d0350264b79e2","bytes":11830,"license_metadata":"BSD-2-Clause"},
+          {"name":"einops","version":"0.8.1","filename":"einops-0.8.1-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/87/62/9773de14fe6c45c23649e98b83231fffd7b9892b6cf863251dc2afa73643/einops-0.8.1-py3-none-any.whl","sha256":"919387eb55330f5757c6bea9165c5ff5cfe63a642682ea788a6d472576d81737","bytes":64359,"license_metadata":"MIT"},
+          {"name":"filelock","version":"4.7.0","filename":"filelock-4.7.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/98/67/9a25620cfe8714d1cbc824dfa137726f51c3f96907d03481d59dc4b9a826/filelock-4.7.0-py3-none-any.whl","sha256":"4683ff145006a0a568ae9ebcacedab5b7c36974ff1852beb8d24eb543b68769b","bytes":250968,"license_metadata":"MIT"},
+          {"name":"flatbuffers","version":"26.12.11","filename":"flatbuffers-26.12.11-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/e6/7f/bcc7654037a71c703a330be75a85a76b0b548c8d0edbfe092a662d268724/flatbuffers-26.12.11-py3-none-any.whl","sha256":"d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3","bytes":30962,"license_metadata":"Apache 2.0"},
+          {"name":"fsspec","version":"2026.9.0","filename":"fsspec-2026.9.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl","sha256":"8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f","bytes":221738,"license_metadata":"BSD-3-Clause"},
+          {"name":"hf-xet","version":"1.8.2","filename":"hf_xet-1.8.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl","url":"https://files.pythonhosted.org/packages/5c/10/512cf2d89ed1c9bd559ad6d7c44ef79f956d0ef44cb3817977244c201332/hf_xet-1.8.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl","sha256":"37ca99065226ae1795d51108603d3b7822e2f95b6e643aa10a10ab59d0704802","bytes":4416444,"license_metadata":"Apache-2.0"},
+          {"name":"huggingface-hub","version":"0.36.2","filename":"huggingface_hub-0.36.2-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/a8/af/48ac8483240de756d2438c380746e7130d1c6f75802ef22f3c6d49982787/huggingface_hub-0.36.2-py3-none-any.whl","sha256":"48f0c8eac16145dfce371e9d2d7772854a4f591bcb56c9cf548accf531d54270","bytes":566395,"license_metadata":"Apache"},
+          {"name":"humanfriendly","version":"10.1","filename":"humanfriendly-10.1-py2.py3-none-any.whl","url":"https://files.pythonhosted.org/packages/23/2a/7db7d97bcb0e3ba7846805b745aa1eb3acbce80f0028c9828056e09b6273/humanfriendly-10.1-py2.py3-none-any.whl","sha256":"4b81ab6caae69668d04ba85f5446bf193a96e98ecc585ed211043892e912ac87","bytes":86889,"license_metadata":"MIT"},
+          {"name":"idna","version":"3.22","filename":"idna-3.22-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl","sha256":"31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4","bytes":70668,"license_metadata":"BSD-3-Clause"},
+          {"name":"jinja2","version":"3.1.6","filename":"jinja2-3.1.6-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl","sha256":"85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67","bytes":134899,"license_metadata":"ReviewRequired"},
+          {"name":"joblib","version":"1.6.0","filename":"joblib-1.6.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/18/53/84099323c2ec4be98d935f63c033ac4151ee83836ca1050ede3b3aadf155/joblib-1.6.0-py3-none-any.whl","sha256":"3dbbf9f6e4b592a2357b854608e980fe6390d131d7a82f011a377ef2ebef7aba","bytes":306115,"license_metadata":"BSD-3-Clause"},
+          {"name":"lazy-loader","version":"0.6","filename":"lazy_loader-0.6-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/23/93/4e45e37f26c820216704b36b8e67cc55c490a7abd287a78a26a2c0e21386/lazy_loader-0.6-py3-none-any.whl","sha256":"77253be3391b06124a0e16105bd663b6c54470af1a9ca8e1cf026f38d58ed056","bytes":8791,"license_metadata":"BSD-3-Clause"},
+          {"name":"librosa","version":"0.11.0","filename":"librosa-0.11.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/b5/ba/c63c5786dfee4c3417094c4b00966e61e4a63efecee22cb7b4c0387dda83/librosa-0.11.0-py3-none-any.whl","sha256":"0b6415c4fd68bff4c29288abe67c6d80b587e0e1e2cfb0aad23e4559504a7fa1","bytes":260749,"license_metadata":"ISC"},
+          {"name":"llvmlite","version":"0.50.0","filename":"llvmlite-0.50.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/4c/72/22b6449e15bec4cc86c62b659e6c625ab777d01e87aaec717ecef440f87a/llvmlite-0.50.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","sha256":"d501e5103076b9a14be885d2574dc2f6793171aa54a853d1244e011d476f1399","bytes":59696588,"license_metadata":"BSD-2-Clause AND Apache-2.0 WITH LLVM-exception"},
+          {"name":"markupsafe","version":"3.0.4","filename":"markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/4f/a7/aeedb5140afa41fc74c225e9184ab96723a6e873b6ee1c9fede7283456d8/markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","sha256":"8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581","bytes":22985,"license_metadata":"BSD-3-Clause"},
+          {"name":"mpmath","version":"1.3.0","filename":"mpmath-1.3.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl","sha256":"a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c","bytes":536198,"license_metadata":"BSD"},
+          {"name":"msgpack","version":"1.2.4","filename":"msgpack-1.2.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/1e/d9/f59bd841fc2fd2b74dc50ce85860a6a25f58e588dd48946aeaf2862cf990/msgpack-1.2.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","sha256":"c4d5bbdbea8f5669b3a734d6c226772804fb120848f99cbe63a0ddee63b049c9","bytes":475652,"license_metadata":"Apache-2.0"},
+          {"name":"narwhals","version":"2.31.0","filename":"narwhals-2.31.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/c5/2f/297c88698964b0d8453bd95848228729418334c2754fdeecb0f1de3a4e44/narwhals-2.31.0-py3-none-any.whl","sha256":"0c24d825592f8dee23e9fc869d7a129456481f6e7708def3091d04f68efafde6","bytes":510583,"license_metadata":"MIT"},
+          {"name":"networkx","version":"3.7","filename":"networkx-3.7-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl","sha256":"e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0","bytes":2142205,"license_metadata":"BSD-3-Clause"},
+          {"name":"numba","version":"0.68.1","filename":"numba-0.68.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/43/23/0813ab091f60403c33cb741392ae77db13324587748df6f52167bf3a2404/numba-0.68.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","sha256":"8b33fee239194b9b6cb9b176f3c2563b94e5882fd846748ad0cf960daeee5406","bytes":3890001,"license_metadata":"BSD"},
+          {"name":"numpy","version":"1.26.4","filename":"numpy-1.26.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl","url":"https://files.pythonhosted.org/packages/0f/50/de23fde84e45f5c4fda2488c759b69990fd4512387a8632860f3ac9cd225/numpy-1.26.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl","sha256":"675d61ffbfa78604709862923189bad94014bef562cc35cf61d3a07bba02a7ed","bytes":17950613,"license_metadata":"ReviewRequired"},
+          {"name":"onnxruntime","version":"1.22.1","filename":"onnxruntime-1.22.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/0a/50/519828a5292a6ccd8d5cd6d2f72c6b36ea528a2ef68eca69647732539ffa/onnxruntime-1.22.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","sha256":"2d39a530aff1ec8d02e365f35e503193991417788641b184f5b1e8c9a6d5ce8d","bytes":16475713,"license_metadata":"MIT License"},
+          {"name":"packaging","version":"26.4","filename":"packaging-26.4-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl","sha256":"81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2","bytes":140049,"license_metadata":"Apache-2.0 OR BSD-2-Clause"},
+          {"name":"platformdirs","version":"4.16.0","filename":"platformdirs-4.16.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/f3/6a/0fa5bfa0587d7d9285b6d07bfbd1b27bd73cfd934119bd58998e77550c4d/platformdirs-4.16.0-py3-none-any.whl","sha256":"b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18","bytes":95660,"license_metadata":"MIT"},
+          {"name":"pooch","version":"1.9.0","filename":"pooch-1.9.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/2a/2d/d4bf65e47cea8ff2c794a600c4fd1273a7902f268757c531e0ee9f18aa58/pooch-1.9.0-py3-none-any.whl","sha256":"f265597baa9f760d25ceb29d0beb8186c243d6607b0f60b83ecf14078dbc703b","bytes":67175,"license_metadata":"BSD-3-Clause"},
+          {"name":"protobuf","version":"7.37.1","filename":"protobuf-7.37.1-cp310-abi3-manylinux2014_x86_64.whl","url":"https://files.pythonhosted.org/packages/75/4d/b7a3fe939b2401acba4492e7b19881c001cc3de7a2e500147cb7832b880c/protobuf-7.37.1-cp310-abi3-manylinux2014_x86_64.whl","sha256":"bd78ca54d30a0569dafd4230d20891906145c06a98343e83bf71b186fca81417","bytes":360691,"license_metadata":"BSD-3-Clause"},
+          {"name":"psutil","version":"7.2.2","filename":"psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/b5/70/5d8df3b09e25bce090399cf48e452d25c935ab72dad19406c77f4e828045/psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl","sha256":"076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9","bytes":155560,"license_metadata":"BSD-3-Clause"},
+          {"name":"pycparser","version":"3.12","filename":"pycparser-3.12-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl","sha256":"a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e","bytes":62600,"license_metadata":"BSD-3-Clause"},
+          WANG_QWEN_WORKER_1
+      - name: Stage exact worker segment 2
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_2'
+          {"name":"pyyaml","version":"6.0.5","filename":"pyyaml-6.0.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/04/ab/fceba584a2f90d2a598200c932c94f1c2ce6f01290a0b0a4971097e46004/pyyaml-6.0.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","sha256":"16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426","bytes":848765,"license_metadata":"MIT"},
+          {"name":"regex","version":"2026.12.32","filename":"regex-2026.12.32-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/00/a4/cb1859b77650d64b78a40c8309e81abe1987ab2a27973a1e53f8ebb6a2a4/regex-2026.12.32-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl","sha256":"f4db3658418f57d400773c31d46668ceff2386bab083837f73ea79ec542f4f11","bytes":977969,"license_metadata":"Apache-2.0 AND CNRI-Python"},
+          {"name":"requests","version":"2.34.2","filename":"requests-2.34.2-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl","sha256":"2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0","bytes":73075,"license_metadata":"Apache-2.0"},
+          {"name":"safetensors","version":"0.8.0","filename":"safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl","url":"https://files.pythonhosted.org/packages/28/50/f203ff3a3ddfe19308efc83c5a3a29ed02bf786732ec35e68bf9162f3365/safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl","sha256":"fd6f3f93c9a0a7cc2788ee63fb763353d4bd2e89b0751bc78fcf7dda00bea774","bytes":516040,"license_metadata":"ReviewRequired"},
+          {"name":"scikit-learn","version":"1.10.0","filename":"scikit_learn-1.10.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/af/80/5f726c1e442b072e2ab26be796e6d7c94b576170580d22fe0c541e09ce29/scikit_learn-1.10.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","sha256":"56f4186829649828fcad7860ffcb311ec33d3d015943af5ec1909233fd374098","bytes":9569635,"license_metadata":"BSD-3-Clause"},
+          {"name":"scipy","version":"1.17.1","filename":"scipy-1.17.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/01/8e/1e35281b8ab6d5d72ebe9911edcdffa3f36b04ed9d51dec6dd140396e220/scipy-1.17.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","sha256":"02ae3b274fde71c5e92ac4d54bc06c42d80e399fec704383dcd99b301df37458","bytes":35235890,"license_metadata":"ReviewRequired"},
+          {"name":"setuptools","version":"84.2.1","filename":"setuptools-84.2.1-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl","sha256":"ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2","bytes":876263,"license_metadata":"MIT"},
+          {"name":"soundfile","version":"0.13.1","filename":"soundfile-0.13.1-py2.py3-none-manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/57/5e/70bdd9579b35003a489fc850b5047beeda26328053ebadc1fb60f320f7db/soundfile-0.13.1-py2.py3-none-manylinux_2_28_x86_64.whl","sha256":"03267c4e493315294834a0870f31dbb3b28a95561b80b134f0bd3cf2d5f0e618","bytes":1313646,"license_metadata":"BSD 3-Clause License"},
+          {"name":"sox","version":"1.4.1","filename":"sox-1.4.1-py2.py3-none-any.whl","url":"https://files.pythonhosted.org/packages/3f/67/1810e9a69956eb236967b7174c11fd8d8c2cdab051509286f72e6c7e147e/sox-1.4.1-py2.py3-none-any.whl","sha256":"2458c8e71e229e7fb1a088874ad07906e0aedfb2874a6c4f0430efd6e7587129","bytes":39686,"license_metadata":"BSD-3-Clause"},
+          {"name":"soxr","version":"1.2.0","filename":"soxr-1.2.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","url":"https://files.pythonhosted.org/packages/b9/3a/4de87092847c673cb3b23c3cfb490a701e74f60949f9dd9e9aae2ee11796/soxr-1.2.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl","sha256":"51ac141ec3da8a540d6c2117d35e64f17d42f16f97961b7e82334504dbfaf2fb","bytes":254541,"license_metadata":"LGPL-2.1-or-later"},
+          {"name":"sympy","version":"1.14.0","filename":"sympy-1.14.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl","sha256":"e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5","bytes":6299353,"license_metadata":"BSD"},
+          {"name":"threadpoolctl","version":"3.8.0","filename":"threadpoolctl-3.8.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/54/1b/831f2de4840a25db1dd7b1afea433ccafe6bb10aca07e13264f2079462d0/threadpoolctl-3.8.0-py3-none-any.whl","sha256":"f1b49c82704d50f13ffae019c727b0fa4f6791a58f48f06a09c45face1be66da","bytes":32091,"license_metadata":"BSD-3-Clause"},
+          {"name":"tokenizers","version":"0.22.2","filename":"tokenizers-0.22.2-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl","url":"https://files.pythonhosted.org/packages/2e/76/932be4b50ef6ccedf9d3c6639b056a967a86258c6d9200643f01269211ca/tokenizers-0.22.2-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl","sha256":"369cc9fc8cc10cb24143873a0d95438bb8ee257bb80c71989e3ee290e8d72c67","bytes":3274982,"license_metadata":"ReviewRequired"},
+          {"name":"torch","version":"2.8.0+cpu","filename":"torch-2.8.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl","url":"https://download-r2.pytorch.org/whl/cpu/torch-2.8.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl","sha256":"cb9a8ba8137ab24e36bf1742cb79a1294bd374db570f09fc15a5e1318160db4e","bytes":183914597,"license_metadata":"BSD-3-Clause"},
+          {"name":"torchaudio","version":"2.8.0+cpu","filename":"torchaudio-2.8.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl","url":"https://download-r2.pytorch.org/whl/cpu/torchaudio-2.8.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl","sha256":"9377faee65a290578280ac7f4884c3586253dac2ca28c60f458ff6efe86a6b05","bytes":1830103,"license_metadata":"BSD-2-Clause"},
+          {"name":"tqdm","version":"4.70.2","filename":"tqdm-4.70.2-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl","sha256":"5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e","bytes":80326,"license_metadata":"MPL-2.0 AND MIT"},
+          {"name":"transformers","version":"4.57.3","filename":"transformers-4.57.3-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/6a/6b/2f416568b3c4c91c96e5a365d164f8a4a4a88030aa8ab4644181fdadce97/transformers-4.57.3-py3-none-any.whl","sha256":"c77d353a4851b1880191603d36acb313411d3577f6e2897814f333841f7003f4","bytes":11993463,"license_metadata":"Apache 2.0 License"},
+          {"name":"typing-extensions","version":"4.16.0","filename":"typing_extensions-4.16.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl","sha256":"481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8","bytes":45571,"license_metadata":"PSF-2.0"},
+          {"name":"urllib3","version":"2.8.1","filename":"urllib3-2.8.1-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl","sha256":"12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435","bytes":137362,"license_metadata":"MIT"}
+          ]
+          LICENSE_REVIEW={"jinja2":"BSD-3-Clause","numpy":"BSD-3-Clause and bundled dependency notices","safetensors":"Apache-2.0","scipy":"BSD-3-Clause and bundled dependency notices","tokenizers":"Apache-2.0"}
+          # Developer-only execution of intact downloaded distributions; their own license notices
+          # remain intact. Neither packages nor models nor generated audio are redistributed.
+          PREVIOUS_LOCK_SHA="247a0a9e6e1a6cf24b1e93a5a3e41920d799944e5cb79baa79e32501c48e11d6"
+          PREVIOUS_RUN="53130749691"
+          REFERENCE_TEXT="月光很美，今晚有我陪你，不必害怕。前方有光，我在你身旁。"
+          TARGETS=["不要害怕，我在你身旁。","前方有光，跟我走。"]
+          
+          GIB=1024**3
+          DISK_CAP=8*GIB
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def file_sha(path):
+              with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/wang-tts" and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          need(len(WHEELS)==54 and sum(z["bytes"] for z in WHEELS)==367405798 and len(DESIGN_FILES)==11 and sum(z[1] for z in DESIGN_FILES)==4520159099 and len(ASR_FILES)==11 and sum(z[1] for z in ASR_FILES)==155434424 and len(SENSE_WHEELS)==2 and sum(z["bytes"] for z in SENSE_WHEELS)==16952549 and len(SENSE_FILES)==2 and sum(z[1] for z in SENSE_FILES)==239549735,"exact-lock")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-qwen-mandarin-expression.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-qwen-actual-",dir=runner_temp))
+          receipt={"format":"wang-tts-qwen-mandarin-expression-contrast-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"prior_mandarin_character_receipt_sha256":"f46321389036deb0c4c7ecef434de10f08301bc44205f81bb5381f32cec711b1","source":SOURCE,"design_revision":DESIGN_REV,"design_manifest":DESIGN_FILES,"independent_asr_revision":ASR_REV,"independent_asr_manifest":ASR_FILES,"optional_sensevoice":{"repository":SENSE_REPO,"revision":SENSE_REV,"files":SENSE_FILES,"runtime":"sherpa-onnx 2.0.4 official Linux CPU wheels","runtime_license":"Apache-2.0; bundled notices separate","model_attribution":"SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group; sherpa-onnx INT8 conversion, k2-fsa/csukuangfj","model_license":"FunASR Model Open Source License Agreement v1.1; upstream clarification Git d04eff8b8e47ce45412c72a6f8a1e34dd5be780d; no redistribution"},"scope":"Same fictional adult Mandarin voice profile and sentence; relief/anger prompt contrast with independent CER and optional raw SenseVoice labels, not perceived emotion, speaker identity, acting or Wang-native inference","sampling":"official defaults and fixed seed233 per line, CPU float32","python_socket_audit_scope":"Python audit hook blocks selected Python socket operations in child; not an OS egress sandbox","lfs_redirect_metadata":LFS_REDIRECTS,"commands":[],"acquired":[],"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","PYTHONNOUSERSITE":"1","PIP_CONFIG_FILE":"/dev/null","PIP_NO_CACHE_DIR":"1","PIP_DISABLE_PIP_VERSION_CHECK":"1","PIP_NO_INPUT":"1","OMP_NUM_THREADS":"2","OPENBLAS_NUM_THREADS":"2","MKL_NUM_THREADS":"2","NUMEXPR_NUM_THREADS":"2","HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_HUB_DISABLE_TELEMETRY":"1","HF_HOME":str(root/"hf-cache"),"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def record_rss_sample(p,status,row,cap):
+              m=re.search(r"^VmHWM:\s+(\d+) kB$",status,re.M)
+              if m is None:
+                  # Linux can remove a task's mm/VmHWM immediately before its exit
+                  # becomes waitable. Confirm the exact unreaped child terminal state;
+                  # a live missing field never bypasses the sampled guard.
+                  for attempt in range(6):
+                      if observed_exit(p):
+                          row["rss_terminal_field_absent"]=True
+                          return
+                      if attempt<5:time.sleep(0.01)
+                  raise Refusal("rss-observation-unavailable")
+              high=int(m.group(1))
+              row["sampled_rss_high_water_kib"]=max(row["sampled_rss_high_water_kib"],high)
+              need(high<=cap,"rss-sampled-cap")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False,rss_cap_kib=None):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  if rss_cap_kib is not None:row.update({"sampled_rss_cap_kib":rss_cap_kib,"sampled_rss_high_water_kib":0})
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:
+                          disk();next_disk=now+0.5
+                          if rss_cap_kib is not None and not exited:
+                              try:status=pathlib.Path("/proc/"+str(p.pid)+"/status").read_text()
+                              except FileNotFoundError:
+                                  need(observed_exit(p),"rss-process-identity");status=""
+                              if status:
+                                  record_rss_sample(p,status,row,rss_cap_kib)
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000)})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,hosts,pin):self.hosts=hosts;self.pin=pin;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1
+                  u=urllib.parse.urlsplit(newurl)
+                  need(self.count<=5 and u.scheme=="https" and u.hostname in self.hosts and not u.username and not u.password and u.port in (None,443),"download-redirect")
+                  if self.pin is not None:
+                      p=self.pin
+                      need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="huggingface.co" and u.hostname==p["host"] and u.path==p["path"] and headers.get("X-Repo-Commit")==p["commit"] and headers.get("X-Linked-Size")==p["linked_size"] and headers.get("X-Linked-ETag")==p["linked_etag"] and headers.get("X-Xet-Hash")==p["xet_hash"],"lfs-linked-identity")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(label,url,path,n,digest,kind,hosts,seconds,pin=None):
+              receipt["stage"]=label
+              u=urllib.parse.urlsplit(url)
+          WANG_QWEN_WORKER_2
+      - name: Stage exact worker segment 3
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_3'
+              need(u.scheme=="https" and u.hostname in hosts and not u.username and not u.password and u.port in (None,443),"download-origin")
+              need(n>0 and re.fullmatch("[0-9a-f]{40}" if kind=="git" else "[0-9a-f]{64}",digest),"download-pin")
+              h=hashlib.sha1() if kind=="git" else hashlib.sha256()
+              if kind=="git":h.update(("blob "+str(n)+"\0").encode())
+              redirect=Redirect(hosts,pin)
+              opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              deadline=time.monotonic()+seconds
+              path.parent.mkdir(parents=True,exist_ok=True);total=0
+              with opener.open(urllib.request.Request(url,headers={"User-Agent":"wang-tts-developer-witness/1","Accept-Encoding":"identity"}),timeout=30) as r,path.open("xb") as f:
+                  need(r.status==200 and r.headers.get("Content-Encoding","identity")=="identity","download-response")
+                  length=r.headers.get("Content-Length");need(length is None or length==str(n),"download-content-length")
+                  if pin is not None:
+                      terminal=urllib.parse.urlsplit(r.url)
+                      need(redirect.count==1 and terminal.hostname==pin["host"] and terminal.path==pin["path"] and length==pin["linked_size"] and r.headers.get("ETag")=='"'+pin["xet_hash"]+'"',"lfs-terminal-identity")
+                  while True:
+                      need(time.monotonic()<deadline,"download-deadline")
+                      b=r.read(min(1024*1024,n-total+1))
+                      if not b:break
+                      total+=len(b);need(total<=n,"download-extent");f.write(b);h.update(b)
+                      if total%(64*1024*1024)==0:disk()
+              need(total==n and h.hexdigest()==digest,"download-integrity");disk()
+              receipt["acquired"].append({"label":label,"bytes":n,"kind":kind,"digest":digest})
+          def checked_json(path,cap=16384):
+              need(path.is_file() and path.stat().st_size<=cap,"child-receipt-bound");return json.loads(path.read_bytes())
+          def model_acquire(repo,rev,rows,dest):
+              for name,n,kind,digest in rows:
+                  need(not pathlib.PurePosixPath(name).is_absolute() and ".." not in pathlib.PurePosixPath(name).parts,"model-path")
+                  key=repo+"/"+name
+                  pin=LFS_REDIRECTS.get(key)
+                  need((kind=="sha256")== (pin is not None),"model-lfs-pin")
+                  if pin is not None:need(pin["commit"]==rev and pin["linked_size"]==str(n) and pin["linked_etag"]=='"'+digest+'"',"model-lfs-source-identity")
+                  hosts={"huggingface.co"} if pin is None else {"huggingface.co",pin["host"]}
+                  acquire(key,"https://huggingface.co/"+repo+"/resolve/"+rev+"/"+name,dest/name,n,digest,kind,hosts,300,pin)
+          def validate_wheel(path):
+              total=0
+              with zipfile.ZipFile(path) as z:
+                  infos=z.infolist();need(len(infos)<=100000,"wheel-members")
+                  seen=set()
+                  for a in infos:
+                      p=pathlib.PurePosixPath(a.filename);mode=a.external_attr>>16
+                      need(a.filename not in seen and not p.is_absolute() and ".." not in p.parts and chr(92) not in a.filename and not stat.S_ISLNK(mode),"wheel-path")
+                      seen.add(a.filename);total+=a.file_size;need(total<=3*GIB,"wheel-expansion")
+              return total
+          QWEN_CHILD="import hashlib,json,pathlib,resource,sys,time\nroot=pathlib.Path(sys.argv[1]);phase=\"design\"\nout={\"status\":\"Failed\",\"stage\":\"setup\",\"phase\":phase,\"outputs\":[]}\ndef finish():\n    out[\"peak_process_rss_kib\"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n    (root/(phase+\".json\")).write_text(json.dumps(out,separators=(\",\",\":\")))\ndef audit(event,args):\n    if event in (\"socket.connect\",\"socket.getaddrinfo\",\"socket.gethostbyname\"):raise RuntimeError(\"network-disabled\")\nsys.addaudithook(audit)\nTEXT=\"你终于来了，我等你很久了。\"\nPROFILE=\"原创成年日系二次元奇幻游戏女向导，清亮的中高音，普通话清晰，自然语速。\"\nRELIEF=PROFILE+\"表演意图：如释重负，温柔地松一口气，语气从紧张转为安心。\"\nANGER=PROFILE+\"表演意图：克制的愤怒，语气紧绷、坚定，带着明显不满但不要喊叫。\"\nSAMPLING={\"do_sample\":True,\"subtalker_dosample\":True,\"temperature\":0.9,\"top_k\":50,\"top_p\":1.0,\"subtalker_temperature\":0.9,\"subtalker_top_k\":50,\"subtalker_top_p\":1.0,\"repetition_penalty\":1.05,\"max_new_tokens\":128}\ntry:\n    import numpy as np\n    import torch\n    sys.path.insert(0,str(root/\"source\"))\n    from qwen_tts import Qwen3TTSModel\n    torch.set_num_threads(2);torch.set_num_interop_threads(1);torch.manual_seed(233)\n    assert not torch.cuda.is_available()\n    out[\"compute\"]={\"device\":\"cpu\",\"dtype\":\"float32\",\"threads\":2,\"interop_threads\":1}\n    out[\"sampling\"]={\"seed_per_line\":233,**SAMPLING}\n    out[\"stage\"]=\"load\";start=time.monotonic()\n    model=Qwen3TTSModel.from_pretrained(str(root/\"design-model\"),device_map=\"cpu\",dtype=torch.float32,attn_implementation=\"eager\",local_files_only=True,use_safetensors=True,weights_only=True,low_cpu_mem_usage=True)\n    assert model.model.tts_model_type==\"voice_design\"\n    out[\"load_ms\"]=int((time.monotonic()-start)*1000)\n    out[\"model_type\"]=model.model.tts_model_type\n    def one(label,text,instruct):\n        out[\"stage\"]=\"generate-\"+label;begin=time.monotonic()\n        talker=model.model.talker;original_talker=talker.generate;original_model=model.model.generate\n        eos=int(model.model.config.talker_config.codec_eos_token_id);assert eos==2150\n        obs={};out[\"active_codec_observation\"]=obs\n        def observe_talker(*args,**kwargs):\n            assert \"talker\" not in obs\n            result=original_talker(*args,**kwargs);seq=result.sequences.detach().cpu()\n            assert seq.ndim==2 and seq.shape[0]==1 and 1<=seq.shape[1]<=256\n            ids=seq[0]\n            obs[\"talker\"]={\"reported_sequence_length\":int(ids.numel()),\"eos_count\":int((ids==eos).sum().item()),\"last_is_eos\":bool(ids[-1].item()==eos),\"distinct_ids\":int(torch.unique(ids).numel())}\n            return result\n        def observe_model(*args,**kwargs):\n            assert \"codec\" not in obs\n            result=original_model(*args,**kwargs);codes=result[0];assert len(codes)==1\n            c=codes[0].detach().cpu();assert c.ndim==2 and c.shape[1]==16 and 1<=c.shape[0]<=128\n            obs[\"codec\"]={\"shape\":[int(c.shape[0]),int(c.shape[1])],\"min\":int(c.min().item()),\"max\":int(c.max().item()),\"distinct_per_codebook\":[int(torch.unique(c[:,j]).numel()) for j in range(16)],\"consecutive_equal_groups\":int((c[1:]==c[:-1]).all(dim=1).sum().item())}\n            return result\n        talker.generate=observe_talker;model.model.generate=observe_model;torch.manual_seed(233)\n        try:\n            with torch.inference_mode():\n                waves,rate=model.generate_voice_design(text=text,instruct=instruct,language=\"Chinese\",non_streaming_mode=True,**SAMPLING)\n        finally:\n            talker.generate=original_talker;model.model.generate=original_model\n        assert len(waves)==1 and rate==24000 and set(obs)=={\"talker\",\"codec\"}\n        f=np.asarray(waves[0],dtype=\"<f4\");assert f.ndim==1 and 0<len(f)<=rate*15 and np.isfinite(f).all()\n        peak=float(np.max(np.abs(f)));rms=float(np.sqrt(np.mean(f.astype(np.float64)**2)))\n        pcm=np.clip(np.rint(f.astype(np.float64)*32768.0),-32768,32767).astype(\"<i2\")\n        path=root/(label+\".pcm\");path.write_bytes(pcm.tobytes())\n        # Objective signal summaries: complete 25 ms windows, no validated F0/emotion.\n        win=rate//40; windows=f[:len(f)//win*win].astype(np.float64).reshape(-1,win)\n        energies=np.sqrt(np.mean(windows*windows,axis=1)) if len(windows) else np.array([])\n        active=energies[energies>=0.005]\n        crossings=np.count_nonzero(np.signbit(f[1:])!=np.signbit(f[:-1]))\n        signal={\"window_ms\":25,\"complete_windows\":len(energies),\"active_windows\":len(active),\"median_active_window_rms\":float(np.median(active)) if len(active) else None,\"zero_crossings_per_second\":float(crossings*rate/max(1,len(f)))}\n\n        row={\"id\":label,\"sample_rate\":rate,\"frames\":len(f),\"duration_ms\":int(round(len(f)*1000/rate)),\"peak\":peak,\"rms\":rms,\"clipped_frames\":int(np.count_nonzero(np.abs(f)>=1.0)),\"raw_f32_sha256\":hashlib.sha256(f.tobytes()).hexdigest(),\"pcm16_sha256\":hashlib.sha256(pcm.tobytes()).hexdigest(),\"codec\":obs,\"signal_proxies\":signal,\"elapsed_ms\":int((time.monotonic()-begin)*1000)}\n        out[\"outputs\"].append(row);out.pop(\"active_codec_observation\",None);finish();return row\n    out[\"prompt\"]={\"original_fictional_adult\":True,\"profile_sha256\":hashlib.sha256(PROFILE.encode()).hexdigest(),\"same_text_sha256\":hashlib.sha256(TEXT.encode()).hexdigest(),\"relief_prompt_sha256\":hashlib.sha256(RELIEF.encode()).hexdigest(),\"anger_prompt_sha256\":hashlib.sha256(ANGER.encode()).hexdigest(),\"prompt_adherence\":\"NotMeasured\",\"emotion\":\"RequestedNotMeasured\"}\n    one(\"relief\",TEXT,RELIEF)\n    one(\"anger\",TEXT,ANGER)\n    out[\"status\"]=\"Generated\";out[\"stage\"]=\"complete\"\nexcept Exception as e:\n    out[\"failure_type\"]=type(e).__name__;finish();sys.exit(1)\nfinish()\n"
+          ASR_CHILD="import hashlib,json,pathlib,resource,sys,time,unicodedata\nroot=pathlib.Path(sys.argv[1]);phase=\"design\"\nout={\"status\":\"Failed\",\"stage\":\"setup\",\"phase\":phase,\"outputs\":[]}\ndef finish():\n    out[\"peak_process_rss_kib\"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n    (root/(\"asr-\"+phase+\".json\")).write_text(json.dumps(out,separators=(\",\",\":\")))\ndef audit(event,args):\n    if event in (\"socket.connect\",\"socket.getaddrinfo\",\"socket.gethostbyname\"):raise RuntimeError(\"network-disabled\")\nsys.addaudithook(audit)\nexpected={\"relief\":\"你终于来了，我等你很久了。\",\"anger\":\"你终于来了，我等你很久了。\"}\ndef characters(s):\n    return [c for c in unicodedata.normalize(\"NFC\",s) if not c.isspace() and not unicodedata.category(c).startswith(\"P\")]\ndef edit(a,b):\n    prev=list(range(len(b)+1))\n    for i,x in enumerate(a,1):\n        cur=[i]+[0]*len(b)\n        for j,y in enumerate(b,1):cur[j]=min(prev[j]+1,cur[j-1]+1,prev[j-1]+(x!=y))\n        prev=cur\n    return prev[-1]\ntry:\n    import numpy as np\n    from scipy.signal import resample_poly\n    import torch\n    from transformers import WhisperProcessor,WhisperForConditionalGeneration\n    torch.set_num_threads(2);torch.set_num_interop_threads(1);torch.manual_seed(233)\n    assert not torch.cuda.is_available()\n    actual=json.loads((root/(phase+\".json\")).read_text());assert actual[\"status\"]==\"Generated\"\n    out[\"normalization\"]={\"unicode_version\":unicodedata.unidata_version,\"rule\":\"NFC then remove Unicode punctuation categories P and Unicode whitespace only, no simplified/traditional conversion\"}\n    out[\"stage\"]=\"load\";begin=time.monotonic()\n    processor=WhisperProcessor.from_pretrained(str(root/\"whisper\"),local_files_only=True)\n    model=WhisperForConditionalGeneration.from_pretrained(str(root/\"whisper\"),local_files_only=True,use_safetensors=True,weights_only=True,dtype=torch.float32,attn_implementation=\"eager\").eval()\n    out[\"load_ms\"]=int((time.monotonic()-begin)*1000)\n    with torch.inference_mode():\n        for row in actual[\"outputs\"]:\n            label=row[\"id\"];assert label in expected\n            try:\n                out[\"stage\"]=\"recognize-\"+label;begin=time.monotonic()\n                raw=(root/(label+\".pcm\")).read_bytes();assert row[\"sample_rate\"]==24000 and 0<row[\"frames\"]<=360000 and len(raw)==2*row[\"frames\"] and hashlib.sha256(raw).hexdigest()==row[\"pcm16_sha256\"]\n                audio=np.frombuffer(raw,dtype=\"<i2\").astype(np.float32)/32768\n                x=resample_poly(audio,2,3).astype(\"<f4\");assert len(x)==(2*len(audio)+2)//3 and np.isfinite(x).all()\n                prepared=processor(x,sampling_rate=16000,return_tensors=\"pt\",return_attention_mask=True)\n                tokens=model.generate(input_features=prepared.input_features,attention_mask=prepared.attention_mask,language=\"zh\",task=\"transcribe\",do_sample=False,max_new_tokens=128)\n                text=processor.batch_decode(tokens,skip_special_tokens=True)[0];a,b=characters(expected[label]),characters(text)\n                assert len(a)==11 and len(b)<=256\n                distance=edit(a,b)\n                row_result={\"id\":label,\"input_pcm16_sha256\":row[\"pcm16_sha256\"],\"resampled_f32_sha256\":hashlib.sha256(x.tobytes()).hexdigest(),\"resampled_rate\":16000,\"resampled_frames\":len(x),\"expected_characters\":len(a),\"recognized_characters\":len(b),\"character_edit_errors\":distance,\"cer\":distance/len(a),\"elapsed_ms\":int((time.monotonic()-begin)*1000)}\n            except Exception as e:\n                if label!=\"foil\":raise\n                out[\"foil_status\"]=\"Unknown\";out[\"foil_failure_type\"]=type(e).__name__;finish();continue\n            out[\"outputs\"].append(row_result);finish()\n    out[\"status\"]=\"Measured\";out[\"stage\"]=\"complete\"\nexcept Exception as e:\n    out[\"failure_type\"]=type(e).__name__;finish();sys.exit(1)\nfinish()\n"
+          EMOTION_CHILD="import hashlib,json,pathlib,re,resource,sys,time\nroot=pathlib.Path(sys.argv[1]);out={\"status\":\"Unknown\",\"stage\":\"setup\",\"outputs\":[]}\ndef finish():\n    out[\"peak_process_rss_kib\"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n    (root/\"emotion.json\").write_text(json.dumps(out,separators=(\",\",\":\")))\ndef audit(event,args):\n    if event in (\"socket.connect\",\"socket.getaddrinfo\",\"socket.gethostbyname\"):raise RuntimeError(\"network-disabled\")\nsys.addaudithook(audit)\ntry:\n    import numpy as np\n    from scipy.signal import resample_poly\n    import sherpa_onnx\n    gen=json.loads((root/\"design.json\").read_text())\n    independent=json.loads((root/\"asr-design.json\").read_text())\n    assert gen[\"status\"]==\"Generated\" and independent[\"status\"]==\"Measured\"\n    out[\"stage\"]=\"load\";begin=time.monotonic()\n    recognizer=sherpa_onnx.OfflineRecognizer.from_sense_voice(model=str(root/\"sensevoice.int8.onnx\"),tokens=str(root/\"sensevoice.tokens.txt\"),num_threads=1,sample_rate=16000,feature_dim=80,decoding_method=\"greedy_search\",provider=\"cpu\",language=\"auto\",use_itn=False)\n    out[\"load_ms\"]=int((time.monotonic()-begin)*1000)\n    streams=[];inputs=[]\n    for label in (\"relief\",\"anger\"):\n        row=next(x for x in gen[\"outputs\"] if x[\"id\"]==label)\n        ref=next(x for x in independent[\"outputs\"] if x[\"id\"]==label)\n        raw=(root/(label+\".pcm\")).read_bytes()\n        assert row[\"sample_rate\"]==24000 and 0<row[\"frames\"]<=360000 and len(raw)==2*row[\"frames\"] and hashlib.sha256(raw).hexdigest()==row[\"pcm16_sha256\"]\n        x=resample_poly(np.frombuffer(raw,dtype=\"<i2\").astype(np.float32)/32768,2,3).astype(\"<f4\")\n        digest=hashlib.sha256(x.tobytes()).hexdigest()\n        assert digest==ref[\"resampled_f32_sha256\"] and len(x)==ref[\"resampled_frames\"] and np.isfinite(x).all()\n        s=recognizer.create_stream();s.accept_waveform(16000,x);streams.append(s);inputs.append({\"id\":label,\"input_pcm16_sha256\":row[\"pcm16_sha256\"],\"resampled_f32_sha256\":digest,\"resampled_frames\":len(x)})\n    out[\"stage\"]=\"decode\";begin=time.monotonic()\n    recognizer.decode_streams(streams);out[\"decode_ms\"]=int((time.monotonic()-begin)*1000)\n    for row,s in zip(inputs,streams):\n        result=s.result\n        tags={\"lang\":result.lang,\"emotion\":result.emotion,\"event\":result.event}\n        assert all(isinstance(v,str) and len(v)<=64 and (v==\"\" or re.fullmatch(r\"<\\|[A-Za-z0-9_]+\\|>\",v)) for v in tags.values())\n        out[\"outputs\"].append({**row,**tags,\"emotion_confidence\":None})\n    out[\"scope\"]=\"Raw model labels on two original generated samples; no known ground truth, confidence, true emotion or perceived acting\"\n    out[\"status\"]=\"Measured\";out[\"stage\"]=\"complete\"\nexcept Exception as error:\n    out[\"status\"]=\"Unknown\";out[\"failure_type\"]=type(error).__name__;out[\"outputs\"]=[]\nfinish()\n"
+          SENSE_REPO="csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+          SENSE_REV="6a65851692da9706cbddfac66ea9b96ebb1dee21"
+          SENSE_FILES=[["model.int8.onnx",239233841,"sha256","c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"],["tokens.txt",315894,"git","2cfc92fc2ff26aaa690b7c01fd96b41109413881"]]
+          SENSE_WHEELS=[{"name":"sherpa-onnx","filename":"sherpa_onnx-2.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl","url":"https://files.pythonhosted.org/packages/43/73/eb35466015d61ef29a1e6f5c10fdc7ebf151108101e58e9082a5243d8f2c/sherpa_onnx-2.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl","bytes":5154874,"sha256":"7b36dccf08068325026bd5424213c531620a2439b0e3486d8846e21a024d7210"},{"name":"sherpa-onnx-core","filename":"sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl","url":"https://files.pythonhosted.org/packages/eb/49/72fc824414b42d3f0729f9b6ed7f43c1c506b085b0f927f6217ebcbe6c02/sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl","bytes":11797675,"sha256":"085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698"}]
+          try:
+              mem=int(re.search(r"^MemAvailable:\s+(\d+) kB$",pathlib.Path("/proc/meminfo").read_text(),re.M).group(1))*1024
+              free=shutil.disk_usage(root).free;receipt["capacity"]={"disk_available_bytes":free,"memory_available_bytes":mem,"cpu_count":os.cpu_count(),"minimum_mem_available_bytes":14*GIB,"sampled_child_rss_cap_kib":12*1024**2,"scratch_cap_bytes":DISK_CAP,"rss_scope":"sampled process VmHWM; not kernel memory isolation"}
+              need(free>=9*GIB and mem>=14*GIB and (os.cpu_count() or 0)>=2,"host-capacity")
+              # Validate source raw Git objects and tracked working bytes before any import.
+              source=root/"source";run("source-init",["/usr/bin/git","init",source],10)
+              run("source-fetch",["/usr/bin/git","-C",source,"-c","core.hooksPath=/dev/null","fetch","--depth=1","https://github.com/QwenLM/Qwen3-TTS.git",SOURCE["commit"]],75)
+              oid,_=run("source-tree",["/usr/bin/git","-C",source,"rev-parse",SOURCE["commit"]+"^{tree}"],10)
+              need(oid.decode().strip()==SOURCE["tree"],"source-tree")
+          WANG_QWEN_WORKER_3
+      - name: Stage exact worker segment 4
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_4'
+              listing,_=run("source-manifest",["/usr/bin/git","-C",source,"ls-tree","-rlz",SOURCE["commit"]],10)
+              manifest=[];total=0
+              for row in listing.split(b"\0"):
+                  if not row:continue
+                  info,path=row.decode("utf8").split("\t",1);mode,kind,oid,n=info.split();n=int(n);total+=n
+                  need(mode=="100644" and kind=="blob" and n<=SOURCE["max_blob"] and not pathlib.PurePosixPath(path).is_absolute() and ".." not in pathlib.PurePosixPath(path).parts,"source-leaf")
+                  manifest.append((path,mode,oid,n))
+              raw="".join("\t".join((p,m,o,str(n)))+"\n" for p,m,o,n in sorted(manifest)).encode()
+              need(len(manifest)==SOURCE["files"] and total==SOURCE["bytes"] and len(raw)==SOURCE["manifest_bytes"] and sha(raw)==SOURCE["manifest_sha256"],"source-manifest")
+              run("source-checkout",["/usr/bin/git","-C",source,"-c","core.hooksPath=/dev/null","-c","core.autocrlf=false","checkout","--detach",SOURCE["commit"]],30)
+              for p,m,o,n in manifest:
+                  f=source/p;need(f.is_file() and not f.is_symlink() and f.stat().st_size==n and hashlib.sha1(("blob "+str(n)+"\0").encode()+f.read_bytes()).hexdigest()==o,"source-worktree")
+              # Exact independent wheel lock, no dependency resolution or system install.
+              house=root/"wheelhouse";house.mkdir();expanded=0;rows=[]
+              for z in WHEELS:
+                  need(re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl",z["filename"]) and (z["license_metadata"]!="ReviewRequired" or z["name"] in LICENSE_REVIEW),"wheel-pin")
+                  dest=house/z["filename"]
+                  acquire("wheel-"+z["name"],z["url"],dest,z["bytes"],z["sha256"],"sha256",{"files.pythonhosted.org","download-r2.pytorch.org"},90)
+                  expanded+=validate_wheel(dest);need(expanded<=3*GIB,"expanded-wheel-cap")
+                  rows.append(str(dest)+" --hash=sha256:"+z["sha256"])
+              receipt["wheel_expanded_bytes"]=expanded
+              venv=root/"venv";run("create-venv",[sys.executable,"-I","-m","venv",venv],60)
+              py=venv/"bin/python";req=root/"lock.txt";req.write_text("\n".join(rows)+"\n")
+              run("install-exact-lock",[py,"-I","-m","pip","install","--no-index","--no-deps","--require-hashes","-r",req],180)
+              run("pip-check",[py,"-I","-m","pip","check"],30)
+              shutil.rmtree(house);disk()
+              def fresh_ram(label,minimum):
+                  m=int(re.search(r"^MemAvailable:\s+(\d+) kB$",pathlib.Path("/proc/meminfo").read_text(),re.M).group(1))*1024
+                  receipt["capacity"][label]=m;need(m>=minimum*GIB,"fresh-model-memory-capacity")
+              # Multilingual recognizer first, then one Design model at a time.
+              fresh_ram("memory_before_design_acquisition",14)
+              asr=root/"whisper";model_acquire("openai/whisper-tiny",ASR_REV,ASR_FILES,asr)
+              fresh_ram("memory_before_design_weights",14)
+              design=root/"design-model";model_acquire("Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",DESIGN_REV,DESIGN_FILES,design)
+              fresh_ram("memory_before_design_load",13)
+              qwen_child=root/"qwen-child.py";qwen_child.write_text(QWEN_CHILD)
+              asr_child=root/"asr-child.py";asr_child.write_text(ASR_CHILD)
+              run("original-mandarin-expression-design",[py,"-I",qwen_child,root],720,rss_cap_kib=12*1024**2)
+              receipt["design"]=checked_json(root/"design.json")
+              dr=receipt["design"]
+              need(dr["status"]=="Generated" and dr["model_type"]=="voice_design" and dr["peak_process_rss_kib"]<=12*1024**2 and len(dr["outputs"])==2 and dr["prompt"]["profile_sha256"]=="e50a989612cabbeaca337efcfcd663d062ace2348bbc9c4499e011bc7591665b" and dr["prompt"]["same_text_sha256"]=="db6289550199082c7a2bd2f1cc2ba956d3e04e221a4e87c90953d89fbd2aafb8" and dr["prompt"]["relief_prompt_sha256"]=="d2f60af93ff8a7792482c198ebabc7a47125aad659b46efc92ba033f9e4a9c3a" and dr["prompt"]["anger_prompt_sha256"]=="1f1236a3c924a58d8ede319618e401b7d7275f5f1232286df3ef1853ba497ccf","design-evidence")
+              need([r["id"] for r in dr["outputs"]]==["relief","anger"],"design-order")
+              shutil.rmtree(design);need(not design.exists(),"design-model-cleanup");disk()
+              receipt["design_retired_before_independent_models"]=True
+              run("independent-mandarin-expression-recognition",[py,"-I",asr_child,root],120)
+              receipt["asr_design"]=checked_json(root/"asr-design.json")
+              ad=receipt["asr_design"]
+              need(ad["status"]=="Measured" and [r["id"] for r in ad["outputs"]]==["relief","anger"],"asr-evidence")
+              targets=[]
+              for g,a in zip(dr["outputs"],ad["outputs"]):
+                  need(a["expected_characters"]==11 and a["input_pcm16_sha256"]==g["pcm16_sha256"],"asr-exact-input")
+                  targets.append({"id":g["id"],"character_edit_errors":a["character_edit_errors"],"expected_characters":11,"maximum_edits":1,"signal_pass":g["sample_rate"]==24000 and 24000<=g["frames"]<=240000 and g["rms"]>=0.005 and g["clipped_frames"]==0,"eos_last":g["codec"]["talker"]["last_is_eos"],"effective_groups":g["codec"]["codec"]["shape"][0]})
+              passed=all(r["character_edit_errors"]<=r["maximum_edits"] and r["signal_pass"] and r["eos_last"] and r["effective_groups"]<127 for r in targets)
+              receipt["speech_acceptance"]={"targets":targets,"both_lines_accepted":passed,"same_text_and_profile":True,"different_instruction_hashes":True,"different_raw_waveforms":dr["outputs"][0]["raw_f32_sha256"]!=dr["outputs"][1]["raw_f32_sha256"],"emotion":"NotMeasured","prompt_adherence":"NotMeasured","speaker_identity":"NotMeasured"}
+              shutil.rmtree(asr);need(not asr.exists(),"asr-model-cleanup");disk()
+              receipt["emotion_proxy"]={"status":"Unknown","reason":"Speech admission not met"}
+              if passed:
+                  optional_running=False
+                  try:
+                      # Optional independent model, after all large model processes/weights retired.
+                      optional=root/"optional-wheels";optional.mkdir();reqrows=[];expanded_optional=0
+                      for item in SENSE_WHEELS:
+                          dest=optional/item["filename"]
+                          acquire("wheel-"+item["name"],item["url"],dest,item["bytes"],item["sha256"],"sha256",{"files.pythonhosted.org"},90)
+                          expanded_optional+=validate_wheel(dest);need(expanded_optional<=256*1024**2,"optional-wheel-expanded-cap")
+                          reqrows.append(str(dest)+" --hash=sha256:"+item["sha256"])
+                      optlock=root/"emotion-lock.txt";optlock.write_text("\n".join(reqrows)+"\n")
+                      optional_running=True
+                      run("install-optional-exact-lock",[py,"-I","-m","pip","install","--no-index","--no-deps","--require-hashes","-r",optlock],120)
+                      optional_running=False
+                      optional_running=True
+                      run("optional-pip-check",[py,"-I","-m","pip","check"],30)
+                      optional_running=False
+                      shutil.rmtree(optional);disk()
+                      sen=root/"sensevoice";model_acquire(SENSE_REPO,SENSE_REV,SENSE_FILES,sen)
+                      (sen/"model.int8.onnx").rename(root/"sensevoice.int8.onnx")
+                      (sen/"tokens.txt").rename(root/"sensevoice.tokens.txt")
+                      child=root/"emotion-child.py";child.write_text(EMOTION_CHILD)
+                      optional_running=True
+                      run("optional-sensevoice-raw-labels",[py,"-I",child,root],120,rss_cap_kib=2*1024**2)
+                      optional_running=False
+                      proxy=checked_json(root/"emotion.json")
+                      peak=proxy.get("peak_process_rss_kib")
+                      need(type(peak) is int and 0<peak<=2*1024**2,"emotion-peak-cap")
+                      need(proxy["status"] in ("Measured","Unknown"),"emotion-evidence")
+                      receipt["emotion_proxy"]=proxy
+                  except Refusal as error:
+                      code=str(error)
+                      if optional_running:
+                          if code in ("child-identity-lost","child-retirement","owned-group-missing","rss-process-identity"):
+                              receipt["optional_supervision_uncertain"]=True
+                          raise
+                      if code in ("cancelled","emotion-peak-cap"):raise
+                      receipt["emotion_proxy"]={"status":"Unknown","reason":code}
+                  except urllib.error.HTTPError as error:
+                      if optional_running:
+                          receipt["optional_supervision_uncertain"]=True;raise
+                      receipt["emotion_proxy"]={"status":"Unknown","reason":"HTTPError","http_status":error.code}
+                  except Exception as error:
+                      if optional_running:
+                          receipt["optional_supervision_uncertain"]=True;raise
+                      receipt["emotion_proxy"]={"status":"Unknown","reason":type(error).__name__}
+              receipt["stage"]="complete";receipt["status"]="GeneratedAndMeasured"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except urllib.error.HTTPError as e:receipt["failure_type"]="HTTPError";receipt["http_status"]=e.code
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              for name,key in (("design.json","design"),("asr-design.json","asr_design"),("emotion.json","emotion_proxy")):
+                  if key not in receipt and (root/name).is_file():
+                      try:receipt[key]=checked_json(root/name)
+                      except Exception:pass
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists() and not receipt.get("optional_supervision_uncertain",False)
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["stage"]="cleanup";receipt["status"]="Failed"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Qwen external reference",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="GeneratedAndMeasured" and receipt["cleanup"] else 1)
+          WANG_QWEN_WORKER_4
+      - name: Verify exact worker and run local CPU inference
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          printf '%s  %s\n' 'de71a8377a8bd310cb1a3190721c5e7fe7a3bfd1109801a749c7d7112de5fd95' "$owned/worker.py" | sha256sum -c -
+          python3.12 -I "$owned/worker.py"
+      - name: Retain only bounded redacted JSON evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-qwen-mandarin-expression
+          path: ${{ runner.temp }}/wang-tts-qwen-mandarin-expression.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retire only owned worker staging
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if test -d "$owned" && test ! -L "$owned"; then
+            rm -f -- "$owned/worker.py"
+            rmdir -- "$owned"
+          fi
