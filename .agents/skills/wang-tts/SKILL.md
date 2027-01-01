@@ -77,6 +77,8 @@ Use `RunVerifiedGroupedLayer` for explicit generic reference layer or `RunQwen3T
 
 Use `RunVerifiedGroupedStack` for ordered explicit local reference layers with per-layer K/V and verified final norm/head, or `RunQwen3TtsVerifiedStack` for fixed source-derived role/name/head admission only. Preserve common stable file/digest authority, explicit hidden states/phases and whole-stack budgets; failure returns no newly computed cache/logits. Synthetic stack evidence is not real checkpoint/voice. See docs/VerifiedGroupedStack.md.
 
+Use `RunVerifiedTextInput` / `RunVerifiedBiasedInput` for actual explicit verified-range input numerics; fixed Qwen text/predictor/codec mapping entries bind source-derived names/shapes only. Supply trusted token IDs, stable expected local byte hashes and budgets; no tokenizer or actual checkpoint identity implied. Codec group embeddings have talker-width 2048, not predictor-width1024. See docs/VerifiedQwenInput.md.
+
 For future real local Qwen-style author-once character conditioning and independent quality acceptance, read PLAN's original Mandarin fixture/variant-capability/invalidation/weight-license section. Do not treat reusable reference metadata as actual voice synthesis or consent, and never let the generator grade its own correctness.
 
 ## Agent CLI planning workflow

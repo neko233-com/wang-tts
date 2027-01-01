@@ -22,6 +22,7 @@ import "./VerifiedProjectionFile.wang" as VerifiedProjectionFile;
 import "./VerifiedTensorFile.wang" as VerifiedTensorFile;
 import "./VerifiedGroupedLayer.wang" as VerifiedGroupedLayer;
 import "./VerifiedGroupedStack.wang" as VerifiedGroupedStack;
+import "./VerifiedQwenInput.wang" as VerifiedQwenInput;
 
 pub class VoiceProfile {
     Id: string;
@@ -287,4 +288,21 @@ pub fn RunVerifiedGroupedStack(input: List<float64>, file: VerifiedGroupedStack.
 }
 pub fn RunQwen3TtsVerifiedStack(role: string, headGroup: int32, input: List<float64>, file: VerifiedGroupedStack.VerifiedStackFile, prior: List<VerifiedGroupedStack.VerifiedStackCache>, pastRows: int32, cosine: List<float64>, sine: List<float64>, rows: int32, budget: VerifiedGroupedStack.VerifiedStackBudget) -> VerifiedGroupedStack.VerifiedStackResult {
     return VerifiedGroupedStack.RunQwen3TtsVerifiedStack(role,headGroup,input,file,prior,pastRows,cosine,sine,rows,budget);
+}
+
+// Verified local input graph and fixed source-derived Qwen text/codec input mapping.
+pub fn RunVerifiedTextInput(ids: List<int64>, tableRows: int64, features: int32, middle: int32, columns: int32, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    return VerifiedQwenInput.RunVerifiedTextInput(ids,tableRows,features,middle,columns,file,budget);
+}
+pub fn RunVerifiedBiasedInput(input: List<float64>, rows: int32, features: int32, columns: int32, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    return VerifiedQwenInput.RunVerifiedBiasedInput(input,rows,features,columns,file,budget);
+}
+pub fn RunQwen3TtsVerifiedTextInput(ids: List<int64>, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    return VerifiedQwenInput.RunQwen3TtsVerifiedTextInput(ids,file,budget);
+}
+pub fn RunQwen3TtsVerifiedPredictorInput(input: List<float64>, rows: int32, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    return VerifiedQwenInput.RunQwen3TtsVerifiedPredictorInput(input,rows,file,budget);
+}
+pub fn GatherQwen3TtsVerifiedCodecRows(role: string, group: int32, ids: List<int64>, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedTensorFile.VerifiedTensorValues {
+    return VerifiedQwenInput.GatherQwen3TtsVerifiedCodecRows(role,group,ids,file,budget);
 }

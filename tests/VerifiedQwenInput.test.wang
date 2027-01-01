@@ -1,0 +1,70 @@
+import "../src/VerifiedQwenInput.wang" as Input;
+import "../src/VerifiedGroupedLayer.wang" as Layer;
+fn Spec(name: string,digest: string) -> Layer.VerifiedLayerTensor {
+    const hashes: List<string> = List.New(); hashes.Push(digest);
+    return new Layer.VerifiedLayerTensor { Name:name, RangeSha256:hashes };
+}
+fn TextFixture(bad: bool) -> Input.VerifiedInputFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    const h: List<string> = List.New();
+    h.Push("e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c");
+    h.Push("8a35e022834c66c1bb63cd3cfa093bc95c91f2d7d5f701535471005f0ef8a4d2");
+    tensors.Push(new Layer.VerifiedLayerTensor { Name:"query", RangeSha256:h });
+    tensors.Push(Spec("key","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("inputNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("value","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    var digest="db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763";
+    if (bad) { digest="0000000000000000000000000000000000000000000000000000000000000000"; }
+    tensors.Push(Spec("postNorm",digest));
+    return new Input.VerifiedInputFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn ProjectionFixture(canonical: bool) -> Input.VerifiedInputFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    var weight="query"; var bias="inputNorm"; var path="tests/fixtures/VerifiedGroupedLayer.bin";
+    if (canonical) {
+        weight="talker.code_predictor.small_to_mtp_projection.weight";
+        bias="talker.code_predictor.small_to_mtp_projection.bias";
+        path="tests/fixtures/VerifiedGroupedLayer.absent";
+    }
+    tensors.Push(Spec(weight,"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec(bias,"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    return new Input.VerifiedInputFile { Path:path, Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn Ids() -> List<int64> { const x: List<int64> = List.New(); x.Push(1); x.Push(0); return x; }
+fn Pair(a: float64,b: float64) -> List<float64> { const x: List<float64> = List.New(); x.Push(a); x.Push(b); return x; }
+fn Budget() -> Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:11, MaxWindowBytes:8, MaxElements:46,
+        MaxWork:16, MaxTileWork:8, MaxRawWeightBytes:64 };
+}
+fn Near(actual: float64,expected: float64) { Assert(Math.Abs(actual-expected)<0.00000001); }
+@Test
+fn VerifiedTextIdsToBiasedSiluBiasedProjection() {
+    const result=Input.RunVerifiedTextInput(Ids(),2,2,2,2,TextFixture(false),Budget());
+    Assert(result.Ok); AssertEq(result.Rows,2); AssertEq(result.Columns,2); AssertEq(result.Values.Len(),4);
+    Near(result.Values.Get(0),1.7310585786300048); Near(result.Values.Get(1),2.7615941559557644);
+    Near(result.Values.Get(2),2.7615941559557644); Near(result.Values.Get(3),1.7310585786300048);
+}
+@Test
+fn LateBiasDigestAndWholeInputCaps() {
+    const result=Input.RunVerifiedTextInput(Ids(),2,2,2,2,TextFixture(true),Budget());
+    Assert(!result.Ok); AssertEq(result.Code,"Second:Bias:RangeIdentityMismatch:0"); AssertEq(result.Values.Len(),0);
+    const b=Budget(); b.MaxWork=15;
+    AssertEq(Input.RunVerifiedTextInput(Ids(),2,2,2,2,TextFixture(false),b).Code,"WorkBudget");
+    b.MaxWork=16; b.MaxRawWeightBytes=63;
+    AssertEq(Input.RunVerifiedTextInput(Ids(),2,2,2,2,TextFixture(false),b).Code,"RawWeightBudget");
+    const bad=Ids(); bad.Set(1,2);
+    AssertEq(Input.RunVerifiedTextInput(bad,2,2,2,2,TextFixture(false),Budget()).Code,"TokenOutsideTable");
+}
+@Test
+fn DirectBiasedInputAndFixedProfileNames() {
+    const b=Budget(); b.MaxElements=28; b.MaxWork=4; b.MaxTileWork=4; b.MaxRawWeightBytes=24;
+    const result=Input.RunVerifiedBiasedInput(Pair(2.0,1.0),1,2,2,ProjectionFixture(false),b);
+    Assert(result.Ok); AssertEq(result.Values.Get(0),3.0); AssertEq(result.Values.Get(1),2.0);
+    AssertEq(Input.RunQwen3TtsVerifiedTextInput(Ids(),TextFixture(false),Budget()).Code,"ProfileTensorName");
+    AssertEq(Input.RunQwen3TtsVerifiedPredictorInput(Pair(2.0,1.0),1,ProjectionFixture(false),b).Code,"ProfileTensorName");
+    AssertEq(Input.RunQwen3TtsVerifiedPredictorInput(Pair(2.0,1.0),1,ProjectionFixture(true),b).Code,"InvalidInputExtent");
+    AssertEq(Input.GatherQwen3TtsVerifiedCodecRows("CodePredictor",15,Ids(),TextFixture(false),Budget()).Code,"InvalidRoleOrGroup");
+    AssertEq(Input.GatherQwen3TtsVerifiedCodecRows("Talker",-1,Ids(),TextFixture(false),Budget()).Code,"ProfileTensorName");
+}

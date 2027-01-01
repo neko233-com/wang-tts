@@ -75,6 +75,8 @@
 
 `RunVerifiedGroupedStack` 按顺序执行验证文件的 GQA 层、各层新自有 KV、最终验证向量归一化与流式无偏置词表头。统一显式文件预期、整栈逻辑缓存/乘加/字节/哈希预算，失败无部分输出。`RunQwen3TtsVerifiedStack` 增加官方源导出的 Talker28层 codec 头、CodePredictor5层选定 group 头的固定名称、几何及数量，非真实模型兼容声明。复用原创768字节直接 stock0 Mac VM/WBC/Native 各3/3，真实合成两层至 logits[0.4880538368494766,1.3273294178514403]、末段错误哈希不输出/缓存、差一预算以及固定名称准入。独立本地公共入口 [2,1] 镜像结果/各层KV、原始字节差一预算及模型层数错误拒绝，各三模式1/1，严格根329函数/27模块、样例340/28，零所有权诊断。[验证分层堆栈](docs/VerifiedGroupedStack.md)。不声称实际Qwen权重、分词、采样、语音、性能、其他平台或完整模型身份。
 
+`RunVerifiedTextInput` 真实执行显式 token ID 嵌入→验证带偏置第一投影与稳定 binary64 SiLU→验证带偏置第二投影；`RunVerifiedBiasedInput` 支持已备隐藏行的带偏置投影。固定官方源导出 `RunQwen3TtsVerifiedTextInput`、`RunQwen3TtsVerifiedPredictorInput`、`GatherQwen3TtsVerifiedCodecRows` 绑定文本 resize、small-to-MTP、Talker/Predictor codec group 名称及形状。显式稳定本地选区、独立预期哈希、有界预算、失败无部分结果。复用原创768字节直接 stock0 Mac 三模式各3/3，ID[1,0]合成双投影/末偏置哈希拒绝；独立包入口五个委托，ID[0,1]输出镜像[2.7615941559557644,1.7310585786300048；反序]、偏置[0,1]→[1,2]、预算/名称/形状/group拒绝，VM/WBC/Native 各1/1；严格根353函数/28模块、样例361/29，零所有权诊断。[验证 Qwen 输入](docs/VerifiedQwenInput.md)。无真实Qwen模型/分词/codec音频/语音、完整文件身份、性能或其他平台声称。
+
 ## Agent 本地批量规划、客观 PCM 检查和断点续跑 CLI
 
 详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：

@@ -1,0 +1,202 @@
+// Verified local text/codec embedding and biased input projections. Token IDs
+// and expected raw range digests are explicit; no tokenizer/model acquisition.
+import "./Tensor.wang" as Tensor;
+import "./TiledDense.wang" as Tiled;
+import "./VerifiedGroupedLayer.wang" as Layer;
+import "./VerifiedProjectionFile.wang" as Projection;
+import "./VerifiedTensorFile.wang" as WeightRead;
+
+pub class VerifiedInputFile {
+    Path: string;
+    Bytes: int64;
+    PrefixSha256: string;
+    Tensors: List<Layer.VerifiedLayerTensor>;
+}
+class InputAdmission {
+    Ok: bool;
+    Code: string;
+    Room: int64;
+}
+fn Failure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok:false, Code:code, Rows:0, Columns:0, Values:List.New() };
+}
+fn Denied(code: string) -> InputAdmission {
+    return new InputAdmission { Ok:false, Code:code, Room:0 };
+}
+fn Allowed(room: int64) -> InputAdmission { return new InputAdmission { Ok:true, Code:"", Room:room }; }
+fn ValidValue(value: float64) -> bool {
+    if (value!=value) { return false; }
+    return value>=-1000000000000.0 && value<=1000000000000.0;
+}
+fn ValidDigest(value: string) -> bool {
+    if (value.Len()!=64) { return false; }
+    const data=value.AsBytes();
+    if (data.Len()!=64) { return false; }
+    for i in 0..64 {
+        const c=data[i];
+        if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }
+    }
+    return true;
+}
+fn ValidBudget(b: Layer.VerifiedLayerBudget) -> bool {
+    if (b.MaxHeaderBytes<2 || b.MaxHeaderBytes>1048576 || b.MaxTensors<1 || b.MaxTensors>4096 ||
+        b.MaxWindowBytes<1 || b.MaxWindowBytes>1048576 || b.MaxElements<1 || b.MaxElements>1048576) { return false; }
+    if (b.MaxWork<1 || b.MaxWork>1073741824 || b.MaxTileWork<1 || b.MaxTileWork>16777216 ||
+        b.MaxRawWeightBytes<1 || b.MaxRawWeightBytes>1073741824) { return false; }
+    return true;
+}
+fn ValidateFile(file: VerifiedInputFile,count: int32) -> string {
+    if (file.Bytes<10 || !ValidDigest(file.PrefixSha256) || file.Tensors.Len()!=count) { return "InvalidInputManifest"; }
+    var total: int64=0;
+    for i in 0..count {
+        const t=file.Tensors.Get(i);
+        if (t.Name.Len()<1 || t.Name.Len()>4096 || t.RangeSha256.Len()<1 || t.RangeSha256.Len()>65536) { return "InvalidTensorSpec:"+ToString(i); }
+        for j in 0..i { if (file.Tensors.Get(j).Name==t.Name) { return "DuplicateTensorSpec"; } }
+        total+=t.RangeSha256.Len() as int64;
+        if (total>65536) { return "DigestBudget"; }
+        for j in 0..t.RangeSha256.Len() { if (!ValidDigest(t.RangeSha256.Get(j))) { return "InvalidRangeDigest"; } }
+    }
+    return "";
+}
+fn Gather(file: VerifiedInputFile,index: int32,ids: List<int64>,tableRows: int64,columns: int32,b: Layer.VerifiedLayerBudget,room: int64) -> WeightRead.VerifiedTensorValues {
+    const t=file.Tensors.Get(index);
+    var rawCap=b.MaxRawWeightBytes;
+    if (rawCap>4194304) { rawCap=4194304; }
+    return WeightRead.GatherVerifiedRows(file.Path,file.Bytes,file.PrefixSha256,t.Name,tableRows,columns,ids,t.RangeSha256,
+        b.MaxHeaderBytes,b.MaxTensors,b.MaxWindowBytes,rawCap,room);
+}
+fn Project(file: VerifiedInputFile,index: int32,input: List<float64>,rows: int32,features: int32,columns: int32,b: Layer.VerifiedLayerBudget,room: int64) -> Tiled.DenseTileResult {
+    const t=file.Tensors.Get(index);
+    return Projection.ProjectVerifiedFile(file.Path,file.Bytes,file.PrefixSha256,t.Name,input,rows,features,columns,t.RangeSha256,
+        b.MaxHeaderBytes,b.MaxTensors,b.MaxWindowBytes,room,b.MaxWork,b.MaxTileWork);
+}
+fn Bias(file: VerifiedInputFile,index: int32,columns: int32,b: Layer.VerifiedLayerBudget,room: int64) -> WeightRead.VerifiedTensorValues {
+    const t=file.Tensors.Get(index);
+    return WeightRead.ReadVerifiedVector(file.Path,file.Bytes,file.PrefixSha256,t.Name,columns,t.RangeSha256.Get(0),
+        b.MaxHeaderBytes,b.MaxTensors,b.MaxWindowBytes,b.MaxWindowBytes,room);
+}
+// Pure row-wise binary64 bias then optional SiLU; finite bounded values and
+// exact shapes. Bias is added after deterministic no-bias dot projection.
+fn BiasActivation(values: List<float64>,bias: List<float64>,rows: int32,columns: int32,activation: bool,room: int64) -> Tensor.TensorResult {
+    const n=rows as int64*(columns as int64);
+    if (n*2+columns as int64>room) { return Failure("ElementBudget"); }
+    if (values.Len() as int64!=n || bias.Len()!=columns) { return Failure("InvalidExtent"); }
+    for i in 0..bias.Len() { if (!ValidValue(bias.Get(i))) { return Failure("InvalidBias"); } }
+    const output: List<float64> = List.New();
+    for i in 0..(n as int32) {
+        const x=values.Get(i);
+        if (!ValidValue(x)) { return Failure("InvalidValue"); }
+        var value=x+bias.Get(i%columns);
+        if (!ValidValue(value)) { return Failure("OutputValue"); }
+        if (activation) {
+            var factor=0.0;
+            if (value>=0.0) {
+                var e=0.0; if (value<=750.0) { e=Math.Exp(-value); }
+                factor=1.0/(1.0+e);
+            } else {
+                var e=0.0; if (value>=-750.0) { e=Math.Exp(value); }
+                factor=e/(1.0+e);
+            }
+            if (factor!=factor || !(factor>=0.0 && factor<=1.0)) { return Failure("InvalidActivation"); }
+            value*=factor;
+        }
+        if (!ValidValue(value)) { return Failure("OutputValue"); }
+        output.Push(value);
+    }
+    return new Tensor.TensorResult { Ok:true, Code:"", Rows:rows, Columns:columns, Values:output };
+}
+fn VerifiedBiasedStage(file: VerifiedInputFile,weightIndex: int32,biasIndex: int32,input: List<float64>,
+    rows: int32,features: int32,columns: int32,activation: bool,b: Layer.VerifiedLayerBudget,room: int64) -> Tensor.TensorResult {
+    const projected=Project(file,weightIndex,input,rows,features,columns,b,room);
+    if (!projected.Ok) { return Failure("Weight:"+projected.Code); }
+    const bias=Bias(file,biasIndex,columns,b,room);
+    if (!bias.Ok) { return Failure("Bias:"+bias.Code); }
+    return BiasActivation(projected.Values,bias.Values,rows,columns,activation,room);
+}
+fn TextAdmission(ids: List<int64>,tableRows: int64,features: int32,middle: int32,columns: int32,
+    file: VerifiedInputFile,b: Layer.VerifiedLayerBudget) -> InputAdmission {
+    if (ids.Len()<1 || ids.Len()>4096 || tableRows<1 || features<1 || features>65536 ||
+        middle<1 || middle>65536 || columns<1 || columns>65536 || !ValidBudget(b)) { return Denied("InvalidGeometryOrBudget"); }
+    const error=ValidateFile(file,5);
+    if (error!="") { return Denied(error); }
+    if (file.Tensors.Get(0).RangeSha256.Len()!=ids.Len() || file.Tensors.Get(2).RangeSha256.Len()!=1 ||
+        file.Tensors.Get(4).RangeSha256.Len()!=1) { return Denied("InvalidRangeDigestCount"); }
+    for i in 0..ids.Len() { if (ids.Get(i)<0 || ids.Get(i)>=tableRows) { return Denied("TokenOutsideTable"); } }
+    const n=ids.Len() as int64; const d=features as int64; const m=middle as int64; const o=columns as int64;
+    const retained=n*(d+2*m+2*o)+m+o+n;
+    const room=b.MaxElements-retained;
+    if (room<1 || room<(n+1)*d || room<2*n*m+m || room<2*n*o+o) { return Denied("ElementBudget"); }
+    if (n*(d*m+m*o)>b.MaxWork) { return Denied("WorkBudget"); }
+    if (4*(n*d+d*m+m+m*o+o)>b.MaxRawWeightBytes) { return Denied("RawWeightBudget"); }
+    return Allowed(room);
+}
+// Generic explicit text input graph. Tensor order: embedding, fc1 weight,
+// fc1 bias, fc2 weight, fc2 bias. No implicit table allocation.
+pub fn RunVerifiedTextInput(ids: List<int64>,tableRows: int64,features: int32,middle: int32,columns: int32,
+    file: VerifiedInputFile,b: Layer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    const admission=TextAdmission(ids,tableRows,features,middle,columns,file,b);
+    if (!admission.Ok) { return Failure(admission.Code); }
+    const embedding=Gather(file,0,ids,tableRows,features,b,admission.Room);
+    if (!embedding.Ok) { return Failure("Embedding:"+embedding.Code); }
+    const first=VerifiedBiasedStage(file,1,2,embedding.Values,ids.Len(),features,middle,true,b,admission.Room);
+    if (!first.Ok) { return Failure("First:"+first.Code); }
+    const second=VerifiedBiasedStage(file,3,4,first.Values,ids.Len(),middle,columns,false,b,admission.Room);
+    if (!second.Ok) { return Failure("Second:"+second.Code); }
+    return second;
+}
+fn BiasedAdmission(input: List<float64>,rows: int32,features: int32,columns: int32,file: VerifiedInputFile,b: Layer.VerifiedLayerBudget) -> InputAdmission {
+    if (rows<1 || rows>4096 || features<1 || features>65536 || columns<1 || columns>65536 || !ValidBudget(b)) { return Denied("InvalidGeometryOrBudget"); }
+    const error=ValidateFile(file,2);
+    if (error!="") { return Denied(error); }
+    if (file.Tensors.Get(1).RangeSha256.Len()!=1) { return Denied("InvalidRangeDigestCount"); }
+    const n=rows as int64; const d=features as int64; const o=columns as int64;
+    if (input.Len() as int64!=n*d) { return Denied("InvalidInputExtent"); }
+    const room=b.MaxElements-(n*d+2*n*o+o);
+    if (room<1 || room<2*n*o+o) { return Denied("ElementBudget"); }
+    if (n*d*o>b.MaxWork) { return Denied("WorkBudget"); }
+    if (4*(d*o+o)>b.MaxRawWeightBytes) { return Denied("RawWeightBudget"); }
+    return Allowed(room);
+}
+// Generic explicit bias-only projection, tensor order weight,bias.
+pub fn RunVerifiedBiasedInput(input: List<float64>,rows: int32,features: int32,columns: int32,
+    file: VerifiedInputFile,b: Layer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    const admitted=BiasedAdmission(input,rows,features,columns,file,b);
+    if (!admitted.Ok) { return Failure(admitted.Code); }
+    return VerifiedBiasedStage(file,0,1,input,rows,features,columns,false,b,admitted.Room);
+}
+// Fixed source-derived Qwen3-TTS 12Hz 1.7B Base text embedding/resize MLP.
+// No raw text/tokenizer, code sequence or entire model compatibility claim.
+pub fn RunQwen3TtsVerifiedTextInput(ids: List<int64>,file: VerifiedInputFile,b: Layer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    if (file.Tensors.Len()!=5) { return Failure("ProfileTensorCount"); }
+    if (file.Tensors.Get(0).Name!="talker.model.text_embedding.weight" ||
+        file.Tensors.Get(1).Name!="talker.text_projection.linear_fc1.weight" ||
+        file.Tensors.Get(2).Name!="talker.text_projection.linear_fc1.bias" ||
+        file.Tensors.Get(3).Name!="talker.text_projection.linear_fc2.weight" ||
+        file.Tensors.Get(4).Name!="talker.text_projection.linear_fc2.bias") { return Failure("ProfileTensorName"); }
+    return RunVerifiedTextInput(ids,151936,2048,2048,2048,file,b);
+}
+// Fixed source-derived biased small-to-MTP projection. Caller supplies ready
+// correct talker-width hidden states; codec sequence assembly separate.
+pub fn RunQwen3TtsVerifiedPredictorInput(input: List<float64>,rows: int32,file: VerifiedInputFile,b: Layer.VerifiedLayerBudget) -> Tensor.TensorResult {
+    if (file.Tensors.Len()!=2) { return Failure("ProfileTensorCount"); }
+    if (file.Tensors.Get(0).Name!="talker.code_predictor.small_to_mtp_projection.weight" ||
+        file.Tensors.Get(1).Name!="talker.code_predictor.small_to_mtp_projection.bias") { return Failure("ProfileTensorName"); }
+    return RunVerifiedBiasedInput(input,rows,2048,1024,file,b);
+}
+// Explicit fixed codec embedding table group. All returned vectors have
+// talker-width 2048 columns, including code predictor groups.
+pub fn GatherQwen3TtsVerifiedCodecRows(role: string,group: int32,ids: List<int64>,file: VerifiedInputFile,b: Layer.VerifiedLayerBudget) -> WeightRead.VerifiedTensorValues {
+    // A typed failure is returned without opening a file.
+    const refusal=new WeightRead.VerifiedTensorValues { Ok:false, Code:"InvalidRoleOrGroup", Rows:0, Columns:0, Values:List.New() };
+    var name=""; var tableRows: int64=3072;
+    if (role=="Talker" && group==-1) { name="talker.model.codec_embedding.weight"; }
+    else if (role=="CodePredictor" && group>=0 && group<15) { name="talker.code_predictor.model.codec_embedding."+ToString(group)+".weight"; tableRows=2048; }
+    else { return refusal; }
+    if (file.Tensors.Len()!=1 || file.Tensors.Get(0).Name!=name) {
+        return new WeightRead.VerifiedTensorValues { Ok:false, Code:"ProfileTensorName", Rows:0, Columns:0, Values:List.New() };
+    }
+    if (!ValidBudget(b)) {
+        return new WeightRead.VerifiedTensorValues { Ok:false, Code:"InvalidGeometryOrBudget", Rows:0, Columns:0, Values:List.New() };
+    }
+    return Gather(file,0,ids,tableRows,2048,b,b.MaxElements);
+}
