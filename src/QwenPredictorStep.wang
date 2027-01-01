@@ -1,0 +1,216 @@
+// Qwen3-TTS 0.6B Base predictor step reference; explicit selected IDs.
+// No sampling, frame completion, speaker recognition or speech decoding.
+import "./QwenTalkerFirstCodec.wang" as First;
+import "./VerifiedGroupedStack.wang" as Stack;
+import "./GroupedTransformerBlock.wang" as Block;
+import "./VerifiedGroupedLayer.wang" as Layer;
+import "./VerifiedQwenInput.wang" as Input;
+import "./VerifiedTensorFile.wang" as Weight;
+import "./MultimodalRotaryPhase.wang" as Rope;
+pub class PredictorInputRows {
+    Ok: bool;
+    Code: string;
+    Finished: bool;
+    Group: int32;
+    Rows: int32;
+    PastRows: int32;
+    Values: List<float64>;
+}
+pub class PredictorStepScores {
+    Ok: bool;
+    Code: string;
+    Finished: bool;
+    Group: int32;
+    CacheRows: int32;
+    Scores: List<float64>;
+    Caches: List<Stack.VerifiedStackCache>;
+}
+fn InputFailure(code:string)->PredictorInputRows {
+    return new PredictorInputRows { Ok:false, Code:code, Finished:false, Group:0, Rows:0, PastRows:0, Values:List.New() };
+}
+fn Failure(code:string)->PredictorStepScores {
+    return new PredictorStepScores { Ok:false, Code:code, Finished:false, Group:0, CacheRows:0, Scores:List.New(), Caches:List.New() };
+}
+fn Finished()->PredictorStepScores {
+    return new PredictorStepScores { Ok:true, Code:"", Finished:true, Group:0, CacheRows:0, Scores:List.New(), Caches:List.New() };
+}
+fn Finite(values:List<float64>)->bool {
+    for i in 0..values.Len() {
+        const v=values.Get(i);
+        if (v!=v || !(v>=-1000000000000.0 && v<=1000000000000.0)) { return false; }
+    }
+    return true;
+}
+fn ValidStep(group:int32,selected:int64,ordinary:int32,eos:int64,hidden:int32,last:List<float64>)->bool {
+    if (group<0 || group>14 || ordinary<1 || ordinary>65536 || eos<ordinary as int64 || eos>65535 ||
+        hidden<1 || hidden>4096 || selected<0 || (group==0 && last.Len()!=hidden) ||
+        (group>0 && last.Len()!=0) || !Finite(last)) { return false; }
+    return selected<ordinary as int64 || (group==0 && selected==eos);
+}
+// Group is next predictor head index 0..14. Group 0 consumes two rows:
+// last talker normalized hidden followed by selected first-code embedding.
+// Subsequent groups consume one preceding group embedding; caller last is
+// then empty and prior cache contains group+1 rows. EOS only for first code.
+pub fn ComposePredictorStep(group:int32,selected:int64,ordinary:int32,eos:int64,hidden:int32,
+    last:List<float64>,embedding:List<float64>,maxElements:int64)->PredictorInputRows {
+    if (!ValidStep(group,selected,ordinary,eos,hidden,last) || maxElements<1 || maxElements>16777216) { return InputFailure("InvalidStep"); }
+    if (group==0 && selected==eos) {
+        if (embedding.Len()!=0) { return InputFailure("UnexpectedEosEmbedding"); }
+        if (hidden as int64>maxElements) { return InputFailure("StepElementBudget"); }
+        return new PredictorInputRows { Ok:true, Code:"", Finished:true, Group:0, Rows:0, PastRows:0, Values:List.New() };
+    }
+    if (embedding.Len()!=hidden || !Finite(embedding)) { return InputFailure("InvalidEmbedding"); }
+    var rows=1; var past=group+1;
+    if (group==0) { rows=2; past=0; }
+    if (2*rows as int64*hidden as int64>maxElements) { return InputFailure("StepElementBudget"); }
+    const result:List<float64> = List.New();
+    for i in 0..last.Len() { result.Push(last.Get(i)); }
+    for i in 0..embedding.Len() { result.Push(embedding.Get(i)); }
+    return new PredictorInputRows { Ok:true, Code:"", Finished:false, Group:group, Rows:rows, PastRows:past, Values:result };
+}
+fn ValidPrior(prior:List<Stack.VerifiedStackCache>,depth:int32,past:int32,g:Block.GroupedBlockGeometry)->bool {
+    if (depth<1 || depth>32 || prior.Len()!=depth || g.KeyValueHeads<1 || g.KeyValueHeads>128 ||
+        g.HeadFeatures<1 || g.HeadFeatures>4096 || g.KeyValueHeads*g.HeadFeatures>4096) { return false; }
+    const expected=past as int64*g.KeyValueHeads as int64*g.HeadFeatures as int64;
+    for i in 0..prior.Len() {
+        const c=prior.Get(i);
+        if (c.Keys.Len() as int64!=expected || c.Values.Len() as int64!=expected || !Finite(c.Keys) || !Finite(c.Values)) { return false; }
+    }
+    return true;
+}
+fn ValidBridgeBudget(b:Stack.VerifiedStackBudget)->bool {
+    const l=b.LayerBudget;
+    if (b.MaxRetainedElements<1 || b.MaxRetainedElements>16777216 ||
+        b.MaxTotalWork<1 || b.MaxTotalWork>68719476736 || b.MaxTotalRawBytes<1 || b.MaxTotalRawBytes>68719476736 ||
+        l.MaxElements<1 || l.MaxElements>1048576 || l.MaxWork<1 || l.MaxWork>1073741824 || l.MaxTileWork<1 || l.MaxTileWork>16777216) { return false; }
+    return l.MaxRawWeightBytes>=1 && l.MaxRawWeightBytes<=1073741824 && l.MaxHeaderBytes>=2 && l.MaxHeaderBytes<=1048576 &&
+        l.MaxTensors>=1 && l.MaxTensors<=4096 && l.MaxWindowBytes>=1 && l.MaxWindowBytes<=1048576;
+}
+fn ReducedBudget(b:Stack.VerifiedStackBudget,extra:int64,extraRaw:int64)->Stack.VerifiedStackBudget {
+    const l=b.LayerBudget;
+    const owned=new Layer.VerifiedLayerBudget { MaxHeaderBytes:l.MaxHeaderBytes, MaxTensors:l.MaxTensors, MaxWindowBytes:l.MaxWindowBytes,
+        MaxElements:l.MaxElements, MaxWork:l.MaxWork, MaxTileWork:l.MaxTileWork, MaxRawWeightBytes:l.MaxRawWeightBytes };
+    return new Stack.VerifiedStackBudget { LayerBudget:owned, MaxRetainedElements:b.MaxRetainedElements-extra,
+        MaxTotalWork:b.MaxTotalWork, MaxTotalRawBytes:b.MaxTotalRawBytes-extraRaw };
+}
+fn RunStack(input:PredictorInputRows,file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,
+    phase:Rope.MultimodalPhaseResult,g:Block.GroupedBlockGeometry,vocabulary:int32,b:Stack.VerifiedStackBudget,profile:bool)->Stack.VerifiedStackResult {
+    if (profile) {
+        return Stack.RunQwen3TtsVerifiedStack("CodePredictor",input.Group,input.Values,file,prior,input.PastRows,
+            phase.Cosine,phase.Sine,input.Rows,b);
+    }
+    return Stack.RunVerifiedGroupedStack(input.Values,file,prior,input.PastRows,phase.Cosine,phase.Sine,input.Rows,g,vocabulary,b);
+}
+fn Calculate(input:PredictorInputRows,file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,
+    g:Block.GroupedBlockGeometry,vocabulary:int32,maxPhaseElements:int64,b:Stack.VerifiedStackBudget,extraRaw:int64,profile:bool)->PredictorStepScores {
+    if (!input.Ok) { return Failure(input.Code); }
+    if (input.Finished) { return Finished(); }
+    if (!ValidBridgeBudget(b) || g.RotaryLayout!="SplitHalf" || g.RotaryFeatures<2 || g.RotaryFeatures>4096 ||
+        g.RotaryFeatures%2!=0 || maxPhaseElements<1 || maxPhaseElements>1048576 ||
+        b.MaxRetainedElements<1 || b.MaxRetainedElements>16777216 || b.MaxTotalRawBytes<=extraRaw || b.MaxTotalRawBytes>68719476736 ||
+        !ValidPrior(prior,file.Layers.Len(),input.PastRows,g)) { return Failure("InvalidPredictorGeometry"); }
+    // Stack budgets cover composed input, prior/returned caches, output and
+    // phase values; reserve caller input copies, axes and final score copy.
+    const extra=input.Values.Len() as int64+3*input.Rows as int64+vocabulary as int64;
+    if (extra>=b.MaxRetainedElements) { return Failure("PredictorElementBudget"); }
+    const positions=First.BuildUnpaddedTalkerAxes(input.Rows,input.PastRows,65536);
+    var phaseCap=maxPhaseElements;
+    const phaseRemaining=b.MaxRetainedElements-2*input.Values.Len() as int64-
+        2*input.PastRows as int64*g.KeyValueHeads as int64*g.HeadFeatures as int64*prior.Len() as int64;
+    if (phaseCap>phaseRemaining) { phaseCap=phaseRemaining; }
+    const phase=Rope.BuildDefaultMultimodalPhases(positions,input.Rows,g.RotaryFeatures,1000000.0,
+        g.RotaryFeatures/2,0,0,false,phaseCap);
+    if (!phase.Ok) { return Failure("Phases:"+phase.Code); }
+    const result=RunStack(input,file,prior,phase,g,vocabulary,ReducedBudget(b,extra,extraRaw),profile);
+    if (!result.Ok) { return Failure("Stack:"+result.Code); }
+    if (result.Logits.Len() as int64!=input.Rows as int64*vocabulary as int64 || !Finite(result.Logits)) { return Failure("InvalidPredictorScores"); }
+    const scores:List<float64> = List.New();
+    for i in 0..vocabulary { scores.Push(result.Logits.Get((input.Rows-1)*vocabulary+i)); }
+    return new PredictorStepScores { Ok:true, Code:"", Finished:false, Group:input.Group, CacheRows:result.CacheRows,
+        Scores:scores, Caches:result.Caches };
+}
+// Generic scaled reference. Both selected ID and numeric embedding are
+// caller inputs; the latter is not automatically tied to model bytes here.
+pub fn RunPredictorStepReference(group:int32,selected:int64,last:List<float64>,embedding:List<float64>,
+    file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,g:Block.GroupedBlockGeometry,
+    ordinary:int32,eos:int64,maxPhaseElements:int64,b:Stack.VerifiedStackBudget)->PredictorStepScores {
+    const input=ComposePredictorStep(group,selected,ordinary,eos,g.Hidden,last,embedding,b.MaxRetainedElements);
+    return Calculate(input,file,prior,g,ordinary,maxPhaseElements,b,0,false);
+}
+// Scaled held-file composition: exact caller-selected row and digest, then
+// ordered verified stack. No model-specific name/weight provenance claim.
+pub fn RunVerifiedPredictorStepReference(group:int32,selected:int64,last:List<float64>,embeddingFile:Input.VerifiedInputFile,
+    file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,g:Block.GroupedBlockGeometry,
+    ordinary:int32,eos:int64,tableRows:int64,maxPhaseElements:int64,b:Stack.VerifiedStackBudget)->PredictorStepScores {
+    if (!ValidStep(group,selected,ordinary,eos,g.Hidden,last) || b.MaxRetainedElements<1 ||
+        b.MaxRetainedElements>16777216) { return Failure("InvalidStep"); }
+    if (group==0 && selected==eos) {
+        if (b.MaxRetainedElements<g.Hidden as int64) { return Failure("StepElementBudget"); }
+        return Finished();
+    }
+    var past=group+1; if (group==0) { past=0; }
+    const raw=4*g.Hidden as int64;
+    if (!ValidBridgeBudget(b) || tableRows<=selected || tableRows<1 || tableRows>2147483647 || !ValidPrior(prior,file.Layers.Len(),past,g) ||
+        maxPhaseElements<1 || maxPhaseElements>1048576 || b.MaxTotalRawBytes<=raw || b.MaxTotalRawBytes>68719476736 ||
+        b.LayerBudget.MaxRawWeightBytes<raw || b.MaxRetainedElements<=
+        2*past as int64*g.KeyValueHeads as int64*g.HeadFeatures as int64*file.Layers.Len() as int64+last.Len() as int64+2*g.Hidden as int64) { return Failure("InvalidPredictorBudget"); }
+    if (embeddingFile.Tensors.Len()!=1 || embeddingFile.Tensors.Get(0).RangeSha256.Len()!=1) { return Failure("EmbeddingNameOrRange"); }
+    const ids:List<int64> = List.New(); ids.Push(selected);
+    const spec=embeddingFile.Tensors.Get(0);const l=b.LayerBudget;
+    const read=Weight.GatherVerifiedRows(embeddingFile.Path,embeddingFile.Bytes,embeddingFile.PrefixSha256,spec.Name,tableRows,g.Hidden,ids,
+        spec.RangeSha256,l.MaxHeaderBytes,l.MaxTensors,l.MaxWindowBytes,raw,l.MaxElements);
+    if (!read.Ok) { return Failure("Embedding:"+read.Code); }
+    const input=ComposePredictorStep(group,selected,ordinary,eos,g.Hidden,last,read.Values,b.MaxRetainedElements);
+    return Calculate(input,file,prior,g,ordinary,maxPhaseElements,b,raw,false);
+}
+fn PredictorNameGate(file:Stack.VerifiedStackFile,group:int32)->string {
+    if (file.Layers.Len()!=5) { return "ProfileLayerCount"; }
+    if (file.FinalNorm.Name!="talker.code_predictor.model.norm.weight" ||
+        file.Head.Name!="talker.code_predictor.lm_head."+ToString(group)+".weight") { return "ProfileFinalTensorName"; }
+    const suffix:List<string> = List.New();
+    suffix.Push("input_layernorm.weight"); suffix.Push("self_attn.q_proj.weight"); suffix.Push("self_attn.k_proj.weight");
+    suffix.Push("self_attn.v_proj.weight"); suffix.Push("self_attn.q_norm.weight"); suffix.Push("self_attn.k_norm.weight");
+    suffix.Push("self_attn.o_proj.weight"); suffix.Push("post_attention_layernorm.weight");
+    suffix.Push("mlp.gate_proj.weight"); suffix.Push("mlp.up_proj.weight"); suffix.Push("mlp.down_proj.weight");
+    for i in 0..5 {
+        const layer=file.Layers.Get(i);
+        if (layer.Tensors.Len()!=11) { return "ProfileLayerTensorCount"; }
+        const root="talker.code_predictor.model.layers."+ToString(i)+".";
+        for j in 0..11 { if (layer.Tensors.Get(j).Name!=root+suffix.Get(j)) { return "ProfileLayerTensorName"; } }
+    }
+    return "";
+}
+// 0.6B Base uses identity small_to_mtp: both hidden widths 1024.
+// First row table is the talker codec embedding (3072 rows), later rows
+// belong to previous selected predictor group (2048). Exact one selected
+// verified range; cumulative raw stack budget reserves conservative F32 row.
+pub fn RunQwen3TtsBase06VerifiedPredictorStep(group:int32,selected:int64,last:List<float64>,
+    embeddingFile:Input.VerifiedInputFile,file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,
+    maxPhaseElements:int64,b:Stack.VerifiedStackBudget)->PredictorStepScores {
+    if (!ValidStep(group,selected,2048,2150,1024,last) || b.MaxRetainedElements<1 ||
+        b.MaxRetainedElements>16777216) { return Failure("InvalidStep"); }
+    if (group==0 && selected==2150) {
+        if (b.MaxRetainedElements<1024) { return Failure("StepElementBudget"); }
+        return Finished();
+    }
+    const names=PredictorNameGate(file,group);
+    if (names!="") { return Failure(names); }
+    const g=new Block.GroupedBlockGeometry { Hidden:1024, QueryHeads:16, KeyValueHeads:8, HeadFeatures:128,
+        FeedForward:3072, RotaryFeatures:128, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+    var past=group+1;
+    if (group==0) { past=0; }
+    if (!ValidBridgeBudget(b) || !ValidPrior(prior,5,past,g) || maxPhaseElements<1 || maxPhaseElements>1048576 ||
+        b.MaxTotalRawBytes<=4096 || b.MaxTotalRawBytes>68719476736 || b.LayerBudget.MaxRawWeightBytes<4096 ||
+        b.MaxRetainedElements<=2*past as int64*1024*5+last.Len() as int64+2048) { return Failure("InvalidPredictorBudget"); }
+    var tableRows:int64=3072;var name="talker.model.codec_embedding.weight";
+    if (group>0) { tableRows=2048;name="talker.code_predictor.model.codec_embedding."+ToString(group-1)+".weight"; }
+    if (embeddingFile.Tensors.Len()!=1 || embeddingFile.Tensors.Get(0).Name!=name ||
+        embeddingFile.Tensors.Get(0).RangeSha256.Len()!=1) { return Failure("ProfileEmbeddingNameOrRange"); }
+    const ids:List<int64> = List.New();ids.Push(selected);
+    const spec=embeddingFile.Tensors.Get(0);const l=b.LayerBudget;
+    const read=Weight.GatherVerifiedRows(embeddingFile.Path,embeddingFile.Bytes,embeddingFile.PrefixSha256,name,tableRows,1024,ids,
+        spec.RangeSha256,l.MaxHeaderBytes,l.MaxTensors,l.MaxWindowBytes,4096,l.MaxElements);
+    if (!read.Ok) { return Failure("Embedding:"+read.Code); }
+    const input=ComposePredictorStep(group,selected,2048,2150,1024,last,read.Values,b.MaxRetainedElements);
+    return Calculate(input,file,prior,g,2048,maxPhaseElements,b,4096,true);
+}

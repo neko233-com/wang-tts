@@ -1,0 +1,114 @@
+import "../src/QwenPredictorStep.wang" as Predictor;
+import "../src/VerifiedGroupedStack.wang" as Stack;
+import "../src/VerifiedGroupedLayer.wang" as Layer;
+import "../src/GroupedTransformerBlock.wang" as Block;
+import "../src/VerifiedQwenInput.wang" as Input;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn Spec(name: string,digest: string) -> Layer.VerifiedLayerTensor {
+    const hashes: List<string> = List.New(); hashes.Push(digest);
+    return new Layer.VerifiedLayerTensor { Name:name, RangeSha256:hashes };
+}
+fn Fixture() -> Layer.VerifiedLayerFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    tensors.Push(Spec("inputNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("query","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("key","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("value","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("queryNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("keyNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("attentionOutput","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("gate","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("up","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("down","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    return new Layer.VerifiedLayerFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn Geometry() -> Block.GroupedBlockGeometry {
+    return new Block.GroupedBlockGeometry { Hidden:2, QueryHeads:1, KeyValueHeads:1, HeadFeatures:2,
+        FeedForward:2, RotaryFeatures:2, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+}
+fn Budget() -> Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:11, MaxWindowBytes:8, MaxElements:128,
+        MaxWork:68, MaxTileWork:16, MaxRawWeightBytes:144 };
+}
+fn Near(actual: float64,expected: float64) { Assert(Math.Abs(actual-expected)<0.00000001); }
+fn StackFileFixture(badHead: bool) -> Stack.VerifiedStackFile {
+    const layers: List<Layer.VerifiedLayerFile> = List.New(); layers.Push(Fixture()); layers.Push(Fixture());
+    var digest="83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895";
+    if (badHead) { digest="0000000000000000000000000000000000000000000000000000000000000000"; }
+    return new Stack.VerifiedStackFile { Layers:layers,
+        FinalNorm:Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"),
+        Head:Spec("query",digest) };
+}
+fn Prior(depth: int32) -> List<Stack.VerifiedStackCache> {
+    const result: List<Stack.VerifiedStackCache> = List.New();
+    for i in 0..depth { result.Push(new Stack.VerifiedStackCache { Keys:List.New(), Values:List.New() }); }
+    return result;
+}
+fn StackBudget() -> Stack.VerifiedStackBudget {
+    return new Stack.VerifiedStackBudget { LayerBudget:Budget(), MaxRetainedElements:256, MaxTotalWork:144, MaxTotalRawBytes:320 };
+}
+
+fn Empty()->List<float64>{return List.New();}
+fn RowSpec(id:int32,bad:bool)->Input.VerifiedInputFile {
+    var digest="8a35e022834c66c1bb63cd3cfa093bc95c91f2d7d5f701535471005f0ef8a4d2";
+    if (id==1) { digest="e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c"; }
+    if (bad) { digest="0000000000000000000000000000000000000000000000000000000000000000"; }
+    const specs:List<Layer.VerifiedLayerTensor> = List.New(); specs.Push(Spec("query",digest));
+    return new Input.VerifiedInputFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:specs };
+}
+@Test
+fn PredictorStepLayoutEosAndBounds() {
+    const first=Predictor.ComposePredictorStep(0,0,2,2,2,Pair(1.0,2.0),Pair(3.0,4.0),8);
+    Assert(first.Ok); Assert(!first.Finished); AssertEq(first.Rows,2); AssertEq(first.PastRows,0);
+    AssertEq(first.Values.Len(),4); Near(first.Values.Get(0),1.0); Near(first.Values.Get(3),4.0);
+    const next=Predictor.ComposePredictorStep(1,1,2,2,2,Empty(),Pair(3.0,4.0),4);
+    Assert(next.Ok); AssertEq(next.Rows,1); AssertEq(next.PastRows,2); Near(next.Values.Get(0),3.0);
+    const final=Predictor.ComposePredictorStep(14,1,2,2,2,Empty(),Pair(3.0,4.0),4);
+    Assert(final.Ok); AssertEq(final.PastRows,15);
+    const stop=Predictor.ComposePredictorStep(0,2,2,2,2,Pair(1.0,2.0),Empty(),2);
+    Assert(stop.Ok); Assert(stop.Finished); AssertEq(stop.Values.Len(),0);
+    AssertEq(Predictor.ComposePredictorStep(0,2,2,2,2,Pair(1.0,2.0),Pair(3.0,4.0),8).Code,"UnexpectedEosEmbedding");
+    AssertEq(Predictor.ComposePredictorStep(1,2,2,2,2,Empty(),Pair(3.0,4.0),8).Code,"InvalidStep");
+    AssertEq(Predictor.ComposePredictorStep(15,1,2,2,2,Empty(),Pair(3.0,4.0),8).Code,"InvalidStep");
+    AssertEq(Predictor.ComposePredictorStep(0,0,2,2,2,Pair(1.0,2.0),Pair(3.0,4.0),7).Code,"StepElementBudget");
+}
+@Test
+fn ActualHeldPredictorPrefillAndNextCachedGroup() {
+    const before=Prior(2); const last=Pair(1.0,2.0);
+    const first=Predictor.RunVerifiedPredictorStepReference(0,0,last,RowSpec(0,false),StackFileFixture(false),before,
+        Geometry(),2,2,2,11,StackBudget());
+    Assert(first.Ok); Assert(!first.Finished); AssertEq(first.Group,0); AssertEq(first.CacheRows,2); AssertEq(first.Scores.Len(),2);
+    Near(first.Scores.Get(0),1.3601988112399324); Near(first.Scores.Get(1),0.3871163725578312);
+    AssertEq(first.Caches.Len(),2); Near(first.Caches.Get(1).Keys.Get(2),0.5006652709253555);
+    Near(first.Caches.Get(1).Keys.Get(3),1.3226232594699532);
+    const next=Predictor.RunVerifiedPredictorStepReference(1,1,Empty(),RowSpec(1,false),StackFileFixture(false),first.Caches,
+        Geometry(),2,2,2,6,StackBudget());
+    Assert(next.Ok); AssertEq(next.Group,1); AssertEq(next.CacheRows,3);
+    Near(next.Scores.Get(0),0.06900908396446212); Near(next.Scores.Get(1),1.412528817729706);
+    Near(next.Caches.Get(1).Keys.Get(4),-1.3059195123093037); Near(next.Caches.Get(1).Keys.Get(5),-0.5427450850736188);
+    Near(next.Caches.Get(1).Values.Get(4),0.049937586269127934);
+    AssertEq(first.Caches.Get(1).Keys.Len(),4); AssertEq(before.Get(0).Keys.Len(),0); Near(last.Get(1),2.0);
+}
+@Test
+fn PredictorAtomicRangeCacheAndProfileRefusals() {
+    const before=Prior(2); const last=Pair(1.0,2.0);
+    const bad=Predictor.RunVerifiedPredictorStepReference(0,0,last,RowSpec(0,true),StackFileFixture(false),before,
+        Geometry(),2,2,2,11,StackBudget());
+    Assert(!bad.Ok); Assert(bad.Code.StartsWith("Embedding:")); AssertEq(bad.Scores.Len(),0); AssertEq(bad.Caches.Len(),0);
+    const cache=Predictor.RunVerifiedPredictorStepReference(1,0,Empty(),RowSpec(0,false),StackFileFixture(false),before,
+        Geometry(),2,2,2,6,StackBudget());
+    AssertEq(cache.Code,"InvalidPredictorBudget");
+    const budget=StackBudget();budget.MaxTotalRawBytes=319;
+    const raw=Predictor.RunVerifiedPredictorStepReference(0,0,last,RowSpec(0,false),StackFileFixture(false),before,
+        Geometry(),2,2,2,11,budget);
+    AssertEq(raw.Code,"Stack:StackRawWeightBudget"); AssertEq(raw.Caches.Len(),0);
+    const fixedLast:List<float64> = List.New(); for i in 0..1024 { fixedLast.Push(0.0); }
+    const fixedBudget=StackBudget(); fixedBudget.MaxRetainedElements=1024;
+    const stop=Predictor.RunQwen3TtsBase06VerifiedPredictorStep(0,2150,fixedLast,RowSpec(0,true),StackFileFixture(false),before,6,fixedBudget);
+    Assert(stop.Ok); Assert(stop.Finished); AssertEq(stop.Caches.Len(),0);
+    const profile=Predictor.RunQwen3TtsBase06VerifiedPredictorStep(0,0,fixedLast,RowSpec(0,true),StackFileFixture(false),before,6,fixedBudget);
+    AssertEq(profile.Code,"ProfileLayerCount");
+}
