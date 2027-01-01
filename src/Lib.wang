@@ -1,5 +1,6 @@
 import Utf8;
 import "./SafeTensor.wang" as SafeTensor;
+import "./AudioAnalysis.wang" as AudioAnalysis;
 
 pub class VoiceProfile {
     Id: string;
@@ -92,4 +93,28 @@ pub fn ValidatePcm(profile: VoiceProfile, job: SpeechJob, pcm: bytes, maxPcmByte
 // Independent SafeTensors prefix metadata check; no file, model or provider IO.
 pub fn InspectModelHeader(prefix: bytes, logicalFileBytes: int64, maxHeaderBytes: int32, maxTensors: int32) -> SafeTensor.Layout {
     return SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);
+}
+
+// Objective metrics on caller-provided PCM, not semantic inference.
+pub fn AnalyzeQ31(pcm: bytes, sampleRate: int32, channels: int32, silenceAbsQ31: int64, maxPcmBytes: int64) -> AudioAnalysis.PcmAnalysis {
+    return AudioAnalysis.AnalyzeQ31(pcm, sampleRate, channels, silenceAbsQ31, maxPcmBytes);
+}
+
+// Caller-reported descriptor factory; does not validate or execute a model.
+pub fn NewAudioModelResultManifest(task: string, modelId: string, modelRevision: string,
+    modelArtifactSha256: string, inputPcmSha256: string, comparisonPcmSha256: string,
+    outputArtifactSha256: string, frames: int64, sampleRate: int32, channels: int32) -> AudioAnalysis.AudioModelResultManifest {
+    return new AudioAnalysis.AudioModelResultManifest {
+        Format: "WangAudioModelResult1", Task: task, ModelId: modelId, ModelRevision: modelRevision,
+        ModelArtifactSha256: modelArtifactSha256, InputPcmSha256: inputPcmSha256,
+        ComparisonPcmSha256: comparisonPcmSha256, OutputArtifactSha256: outputArtifactSha256,
+        Frames: frames, SampleRate: sampleRate, Channels: channels
+    };
+}
+
+pub fn ValidateAudioModelResultManifest(report: AudioAnalysis.AudioModelResultManifest,
+    expectedPcmSha256: string, expectedComparisonPcmSha256: string, expectedFrames: int64,
+    expectedSampleRate: int32, expectedChannels: int32) -> string {
+    return AudioAnalysis.ValidateAudioModelResultManifest(report, expectedPcmSha256, expectedComparisonPcmSha256,
+        expectedFrames, expectedSampleRate, expectedChannels);
 }

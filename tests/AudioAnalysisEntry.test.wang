@@ -1,0 +1,22 @@
+import "../src/Lib.wang" as WangTts;
+
+@Test
+fn AudioAnalysisPackageEntry() {
+    const pcm = Bytes.New(8);
+    const report = WangTts.AnalyzeQ31(pcm, 8000, 2, 0, 8);
+    Assert(report.Ok);
+    AssertEq(report.Frames, 1);
+    AssertEq(report.Samples, 2);
+    AssertEq(report.DurationUsFloor, 125);
+    AssertEq(report.SilentFrames, 1);
+    AssertEq(report.RmsQ15Floor, 0);
+    const inputHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const referenceHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const manifest = WangTts.NewAudioModelResultManifest("VoiceStyleSimilarity", "SyntheticModel", "v1",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", inputHash, referenceHash,
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", report.Frames, report.SampleRate, report.Channels);
+    AssertEq(manifest.Format, "WangAudioModelResult1");
+    AssertEq(manifest.ComparisonPcmSha256, referenceHash);
+    AssertEq(WangTts.ValidateAudioModelResultManifest(manifest, inputHash, referenceHash, 1, 8000, 2), "");
+    AssertEq(WangTts.ValidateAudioModelResultManifest(manifest, inputHash, inputHash, 1, 8000, 2), "ComparisonIdentityMismatch");
+}

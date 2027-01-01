@@ -1,0 +1,192 @@
+// Objective, bounded metrics for caller-owned signed little-endian Q31 PCM.
+// No neural inference, voice identity or semantic audio interpretation.
+import Binary;
+
+pub class PcmAnalysis {
+    Ok: bool;
+    Code: string;
+    SampleRate: int32;
+    Channels: int32;
+    Frames: int64;
+    Samples: int64;
+    DurationUsFloor: int64;
+    SilenceAbsQ31: int64;
+    SilentFrames: int64;
+    LeadingSilentFrames: int64;
+    TrailingSilentFrames: int64;
+    LongestSilentFrames: int64;
+    ClippedSamples: int64;
+    ClippedFrames: int64;
+    PeakAbsQ31: int64;
+    MeanSquareQ30Floor: int64;
+    RmsQ15Floor: int64;
+}
+
+fn InvalidPcmAnalysis(code: string) -> PcmAnalysis {
+    return new PcmAnalysis {
+        Ok: false, Code: code, SampleRate: 0, Channels: 0, Frames: 0, Samples: 0,
+        DurationUsFloor: 0, SilenceAbsQ31: 0, SilentFrames: 0,
+        LeadingSilentFrames: 0, TrailingSilentFrames: 0, LongestSilentFrames: 0,
+        ClippedSamples: 0, ClippedFrames: 0, PeakAbsQ31: 0,
+        MeanSquareQ30Floor: 0, RmsQ15Floor: 0
+    };
+}
+
+// All admitted values are 0..2^30. This deterministic integer square root
+// has bounded work and avoids a floating-point/library dependency.
+fn FloorSqrtQ30(value: int64) -> int64 {
+    var low: int64 = 0;
+    var high: int64 = 32768;
+    while (low < high) {
+        const middle = (low + high + 1) / 2;
+        if (middle * middle <= value) { low = middle; }
+        else { high = middle - 1; }
+    }
+    return low;
+}
+
+// Mono or interleaved stereo, 8..192 kHz, nonempty whole frames. One pass,
+// constant auxiliary storage, no PCM mutation/copy or model/provider call.
+pub fn AnalyzeQ31(pcm: bytes, sampleRate: int32, channels: int32,
+    silenceAbsQ31: int64, maxPcmBytes: int64) -> PcmAnalysis {
+    if (sampleRate < 8000 || sampleRate > 192000 || channels < 1 || channels > 2) {
+        return InvalidPcmAnalysis("InvalidAudioGeometry");
+    }
+    if (silenceAbsQ31 < 0 || silenceAbsQ31 > 2147483648) {
+        return InvalidPcmAnalysis("InvalidSilenceThreshold");
+    }
+    if (maxPcmBytes < 1 || maxPcmBytes > 67108864) {
+        return InvalidPcmAnalysis("InvalidPcmBudget");
+    }
+    const row = channels * 4;
+    const size = pcm.Len();
+    if (size == 0 || size as int64 > maxPcmBytes || size % row != 0) {
+        return InvalidPcmAnalysis("InvalidPcmExtent");
+    }
+    const frames = size / row;
+    const samples = (frames as int64) * channels as int64;
+    var silent: int64 = 0;
+    var leading: int64 = 0;
+    var streak: int64 = 0;
+    var longest: int64 = 0;
+    var clips: int64 = 0;
+    var clipFrames: int64 = 0;
+    var peak: int64 = 0;
+    var squares: int64 = 0;
+    var leadingRun = true;
+    for frame in 0..frames {
+        var frameSilent = true;
+        var frameClipped = false;
+        for ch in 0..channels {
+            const sample = Binary.read_signed_le(pcm, frame * row + ch * 4, 4);
+            var magnitude: int64 = sample;
+            if (magnitude < 0) { magnitude = -magnitude; }
+            if (magnitude > peak) { peak = magnitude; }
+            if (magnitude > silenceAbsQ31) { frameSilent = false; }
+            if (sample == 2147483647 || sample == -2147483648) {
+                clips += 1;
+                frameClipped = true;
+            }
+            // Floor magnitude to Q15 before squaring. At most 2^24 samples,
+            // each <= 2^30 squared magnitude; accumulator <= 2^54.
+            const q15 = magnitude / 65536;
+            squares += q15 * q15;
+        }
+        if (frameClipped) { clipFrames += 1; }
+        if (frameSilent) {
+            silent += 1;
+            streak += 1;
+            if (leadingRun) { leading += 1; }
+            if (streak > longest) { longest = streak; }
+        } else {
+            streak = 0;
+            leadingRun = false;
+        }
+    }
+    const meanSquare = squares / samples;
+    return new PcmAnalysis {
+        Ok: true, Code: "", SampleRate: sampleRate, Channels: channels,
+        Frames: frames as int64, Samples: samples,
+        DurationUsFloor: (frames as int64) * 1000000 / sampleRate as int64,
+        SilenceAbsQ31: silenceAbsQ31, SilentFrames: silent,
+        LeadingSilentFrames: leading, TrailingSilentFrames: streak,
+        LongestSilentFrames: longest, ClippedSamples: clips, ClippedFrames: clipFrames,
+        PeakAbsQ31: peak, MeanSquareQ30Floor: meanSquare, RmsQ15Floor: FloorSqrtQ30(meanSquare)
+    };
+}
+
+// This is a caller-reported local model-result manifest, not an inference,
+// attestation, proof of license or validation of predicted labels.
+pub class AudioModelResultManifest {
+    Format: string;
+    Task: string;
+    ModelId: string;
+    ModelRevision: string;
+    ModelArtifactSha256: string;
+    InputPcmSha256: string;
+    ComparisonPcmSha256: string;
+    OutputArtifactSha256: string;
+    Frames: int64;
+    SampleRate: int32;
+    Channels: int32;
+}
+
+fn AnalysisIdentifier(value: string) -> bool {
+    if (value == "." || value == "..") { return false; }
+    const data = value.AsBytes();
+    if (data.Len() < 1 || data.Len() > 96) { return false; }
+    for i in 0..data.Len() {
+        const c = data[i];
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46)) { return false; }
+    }
+    return true;
+}
+
+fn LowerSha256(value: string) -> bool {
+    const data = value.AsBytes();
+    if (data.Len() != 64) { return false; }
+    for i in 0..64 {
+        const c = data[i];
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { return false; }
+    }
+    return true;
+}
+
+// Checks only the closed task, syntax and exact equality to caller-supplied
+// expected input identity/geometry. Caller must separately hash actual
+// artifacts, verify authorization and evaluate the model's real output.
+pub fn ValidateAudioModelResultManifest(report: AudioModelResultManifest,
+    expectedPcmSha256: string, expectedComparisonPcmSha256: string, expectedFrames: int64,
+    expectedSampleRate: int32, expectedChannels: int32) -> string {
+    if (report.Format != "WangAudioModelResult1") { return "InvalidModelResultFormat"; }
+    if (report.Task != "SpeechToText" && report.Task != "Emotion" &&
+        report.Task != "AudioEvent" && report.Task != "VoiceStyleSimilarity") {
+        return "UnsupportedAudioModelTask";
+    }
+    if (!AnalysisIdentifier(report.ModelId) || !AnalysisIdentifier(report.ModelRevision)) {
+        return "InvalidModelIdentity";
+    }
+    if (!LowerSha256(report.ModelArtifactSha256) || !LowerSha256(report.InputPcmSha256) ||
+        !LowerSha256(report.OutputArtifactSha256) || !LowerSha256(expectedPcmSha256)) {
+        return "InvalidArtifactDigest";
+    }
+    if (report.Task == "VoiceStyleSimilarity") {
+        if (!LowerSha256(report.ComparisonPcmSha256) || !LowerSha256(expectedComparisonPcmSha256)) { return "InvalidComparisonDigest"; }
+        if (report.ComparisonPcmSha256 != expectedComparisonPcmSha256) { return "ComparisonIdentityMismatch"; }
+    } else if (report.ComparisonPcmSha256 != "" || expectedComparisonPcmSha256 != "") {
+        return "UnexpectedComparisonDigest";
+    }
+    if (expectedSampleRate < 8000 || expectedSampleRate > 192000 ||
+        expectedChannels < 1 || expectedChannels > 2 || expectedFrames < 1) {
+        return "InvalidAudioGeometry";
+    }
+    if (expectedFrames > 67108864 / (expectedChannels as int64 * 4)) {
+        return "InvalidAudioGeometry";
+    }
+    if (report.InputPcmSha256 != expectedPcmSha256 || report.Frames != expectedFrames ||
+        report.SampleRate != expectedSampleRate || report.Channels != expectedChannels) {
+        return "InputIdentityMismatch";
+    }
+    return "";
+}

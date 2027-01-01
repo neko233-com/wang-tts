@@ -1,0 +1,131 @@
+import Binary;
+import "../src/AudioAnalysis.wang" as Analysis;
+
+@Test
+fn MonoExactSilencePeakAndRms() {
+    const pcm = Bytes.New(16);
+    Binary.write_signed_le(pcm, 4, 4, 1073741824);
+    Binary.write_signed_le(pcm, 8, 4, -1073741824);
+    const result = Analysis.AnalyzeQ31(pcm, 8000, 1, 0, 16);
+    Assert(result.Ok);
+    AssertEq(result.Code, "");
+    AssertEq(result.SampleRate, 8000);
+    AssertEq(result.Channels, 1);
+    AssertEq(result.Frames, 4);
+    AssertEq(result.Samples, 4);
+    AssertEq(result.DurationUsFloor, 500);
+    AssertEq(result.SilentFrames, 2);
+    AssertEq(result.LeadingSilentFrames, 1);
+    AssertEq(result.TrailingSilentFrames, 1);
+    AssertEq(result.LongestSilentFrames, 1);
+    AssertEq(result.ClippedSamples, 0);
+    AssertEq(result.ClippedFrames, 0);
+    AssertEq(result.PeakAbsQ31, 1073741824);
+    AssertEq(result.MeanSquareQ30Floor, 134217728);
+    AssertEq(result.RmsQ15Floor, 11585);
+    AssertEq(Binary.read_signed_le(pcm, 4, 4), 1073741824);
+    AssertEq(Binary.read_signed_le(pcm, 8, 4), -1073741824);
+}
+
+@Test
+fn StereoThresholdClippingAndTrailingSilence() {
+    const pcm = Bytes.New(32);
+    Binary.write_signed_le(pcm, 8, 4, 2147483647);
+    Binary.write_signed_le(pcm, 12, 4, -2147483648);
+    Binary.write_signed_le(pcm, 16, 4, 1);
+    const report = Analysis.AnalyzeQ31(pcm, 192000, 2, 1, 32);
+    Assert(report.Ok);
+    AssertEq(report.Frames, 4);
+    AssertEq(report.Samples, 8);
+    AssertEq(report.DurationUsFloor, 20);
+    AssertEq(report.SilenceAbsQ31, 1);
+    AssertEq(report.SilentFrames, 3);
+    AssertEq(report.LeadingSilentFrames, 1);
+    AssertEq(report.TrailingSilentFrames, 2);
+    AssertEq(report.LongestSilentFrames, 2);
+    AssertEq(report.ClippedSamples, 2);
+    AssertEq(report.ClippedFrames, 1);
+    AssertEq(report.PeakAbsQ31, 2147483648);
+    AssertEq(report.MeanSquareQ30Floor, 268427264);
+    AssertEq(report.RmsQ15Floor, 16383);
+    const exactZero = Analysis.AnalyzeQ31(pcm, 192000, 2, 0, 32);
+    AssertEq(exactZero.SilentFrames, 2);
+    AssertEq(exactZero.TrailingSilentFrames, 1);
+    const allSilent = Analysis.AnalyzeQ31(Bytes.New(8), 8000, 2, 0, 8);
+    Assert(allSilent.Ok);
+    AssertEq(allSilent.SilentFrames, 1);
+    AssertEq(allSilent.LeadingSilentFrames, 1);
+    AssertEq(allSilent.TrailingSilentFrames, 1);
+    AssertEq(allSilent.LongestSilentFrames, 1);
+    AssertEq(allSilent.RmsQ15Floor, 0);
+}
+
+@Test
+fn InvalidInputsRefuseBeforeSampleReads() {
+    const empty = Analysis.AnalyzeQ31(Bytes.New(0), 8000, 1, 0, 4);
+    Assert(!empty.Ok);
+    AssertEq(empty.Code, "InvalidPcmExtent");
+    AssertEq(empty.Frames, 0);
+    AssertEq(empty.Samples, 0);
+    AssertEq(empty.PeakAbsQ31, 0);
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(3), 8000, 1, 0, 8).Code, "InvalidPcmExtent");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 8000, 2, 0, 8).Code, "InvalidPcmExtent");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 8000, 1, 0, 3).Code, "InvalidPcmExtent");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 7999, 1, 0, 8).Code, "InvalidAudioGeometry");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 192001, 1, 0, 8).Code, "InvalidAudioGeometry");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 8000, 3, 0, 8).Code, "InvalidAudioGeometry");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 8000, 1, -1, 8).Code, "InvalidSilenceThreshold");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 8000, 1, 2147483649, 8).Code, "InvalidSilenceThreshold");
+    AssertEq(Analysis.AnalyzeQ31(Bytes.New(4), 8000, 1, 0, 67108865).Code, "InvalidPcmBudget");
+}
+
+fn PcmHash() -> string { return "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; }
+fn Manifest() -> Analysis.AudioModelResultManifest {
+    return new Analysis.AudioModelResultManifest {
+        Format: "WangAudioModelResult1", Task: "SpeechToText", ModelId: "SyntheticModel",
+        ModelRevision: "v1", ModelArtifactSha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        InputPcmSha256: PcmHash(), ComparisonPcmSha256: "",
+        OutputArtifactSha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        Frames: 4, SampleRate: 8000, Channels: 1
+    };
+}
+
+@Test
+fn CallerReportedSemanticManifestNeverVerifiesInference() {
+    const result = Manifest();
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "");
+    result.Task = "Emotion";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "");
+    result.Task = "AudioEvent";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "");
+    result.Task = "VoiceStyleSimilarity";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidComparisonDigest");
+    result.ComparisonPcmSha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidComparisonDigest");
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), result.ComparisonPcmSha256, 4, 8000, 1), "");
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), PcmHash(), 4, 8000, 1), "ComparisonIdentityMismatch");
+    result.Task = "AudioEvent";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "UnexpectedComparisonDigest");
+    result.ComparisonPcmSha256 = "";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), PcmHash(), 4, 8000, 1), "UnexpectedComparisonDigest");
+    result.Task = "SpeakerIdentity";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "UnsupportedAudioModelTask");
+    result.Task = "Emotion";
+    result.ModelId = "../private";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidModelIdentity");
+    result.ModelId = "..";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidModelIdentity");
+    result.ModelId = ".";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidModelIdentity");
+    result.ModelId = "模型";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidModelIdentity");
+    result.ModelId = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidModelIdentity");
+    result.ModelId = "SyntheticModel";
+    result.OutputArtifactSha256 = "BBBBbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 4, 8000, 1), "InvalidArtifactDigest");
+    result.OutputArtifactSha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, result.OutputArtifactSha256, "", 4, 8000, 1), "InputIdentityMismatch");
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 5, 8000, 1), "InputIdentityMismatch");
+    AssertEq(Analysis.ValidateAudioModelResultManifest(result, PcmHash(), "", 16777217, 8000, 1), "InvalidAudioGeometry");
+}
