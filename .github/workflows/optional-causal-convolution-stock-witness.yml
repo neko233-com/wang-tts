@@ -1,0 +1,289 @@
+name: Optional Causal convolution stock reference witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-wang-tts-direct-witness
+  cancel-in-progress: false
+jobs:
+  local-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Admit exact public workflow and create owned script staging
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/wang-tts
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          python3.12 -I -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["id"]==1520327417 and r["private"] is False and r["default_branch"]=="main"'
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-causal-convolution-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$owned"
+          test ! -L "$owned"
+      - name: Stage exact worker segment 1
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-causal-convolution-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test ! -e "$owned/worker.py"
+          cat > "$owned/worker.py" <<'WANG_CAUSAL_CONV_WORKER_1'
+          import hashlib,json,zipfile,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tarfile,tempfile,time,urllib.parse,urllib.request
+          SOURCE="// Bounded numeric reference for causal convolution and cropped transpose.\n// Token/time-major input/output; PyTorch cross-correlation weight ordering.\npub class ConvGeometry {\n    Rows: int32;\n    InputChannels: int32;\n    OutputChannels: int32;\n    Kernel: int32;\n    Stride: int32;\n    Dilation: int32;\n    Groups: int32;\n}\npub class ConvResult {\n    Ok: bool;\n    Code: string;\n    Rows: int32;\n    Channels: int32;\n    Values: List<float64>;\n}\nfn Fail(code:string)->ConvResult {\n    return new ConvResult { Ok:false, Code:code, Rows:0, Channels:0, Values:List.New() };\n}\nfn Valid(v:float64)->bool {\n    if (v!=v) { return false; }\n    return v>=-1000000000000.0 && v<=1000000000000.0;\n}\nfn Finite(values:List<float64>)->bool {\n    for i in 0..values.Len() { if (!Valid(values.Get(i))) { return false; } }\n    return true;\n}\nfn Geometry(g:ConvGeometry)->bool {\n    if (g.Rows<1 || g.Rows>65536 || g.InputChannels<1 || g.InputChannels>4096 ||\n        g.OutputChannels<1 || g.OutputChannels>4096 || g.Kernel<1 || g.Kernel>4096) { return false; }\n    if (g.Stride<1 || g.Stride>4096 || g.Dilation<1 || g.Dilation>4096 || g.Groups<1 || g.Groups>4096) { return false; }\n    return g.InputChannels%g.Groups==0 && g.OutputChannels%g.Groups==0;\n}\nfn Extent(input:List<float64>,weights:List<float64>,bias:List<float64>,g:ConvGeometry,\n    rows:int64,maxElements:int64,maxWork:int64)->string {\n    if (maxElements<1 || maxElements>1048576 || maxWork<1 || maxWork>16777216 || rows<1 || rows>65536) { return \"InvalidGeometryOrBudget\"; }\n    const inputCount=g.Rows as int64*g.InputChannels as int64;\n    const weightCount=g.OutputChannels as int64*(g.InputChannels/g.Groups) as int64*g.Kernel as int64;\n    const outputCount=rows*g.OutputChannels as int64;\n    if (input.Len() as int64!=inputCount || weights.Len() as int64!=weightCount || bias.Len()!=g.OutputChannels) { return \"InvalidExtent\"; }\n    if (inputCount+weightCount+g.OutputChannels as int64+outputCount>maxElements) { return \"ElementBudget\"; }\n    // Conservative candidate multiply-add visits including skipped padding.\n    if (outputCount*(g.InputChannels/g.Groups) as int64*g.Kernel as int64>maxWork) { return \"WorkBudget\"; }\n    if (!Finite(input) || !Finite(weights) || !Finite(bias)) { return \"InvalidValue\"; }\n    return \"\";\n}\n// Effective kernel width (K-1)*D+1; left padding effective-stride,\n// right padding ceil(rows/stride)*stride-rows. Negative left refused.\npub fn CausalConv1D(input:List<float64>,weights:List<float64>,bias:List<float64>,g:ConvGeometry,maxElements:int64,maxWork:int64)->ConvResult {\n    if (!Geometry(g)) { return Fail(\"InvalidGeometryOrBudget\"); }\n    const effective=(g.Kernel as int64-1)*g.Dilation as int64+1;\n    if (effective<g.Stride as int64) { return Fail(\"InvalidGeometryOrBudget\"); }\n    const rows=(g.Rows as int64+g.Stride as int64-1)/g.Stride as int64;\n    const error=Extent(input,weights,bias,g,rows,maxElements,maxWork);\n    if (error!=\"\") { return Fail(error); }\n    const left=effective-g.Stride as int64; const inGroup=g.InputChannels/g.Groups; const outGroup=g.OutputChannels/g.Groups;\n    const output:List<float64> = List.New();\n    for row in 0..(rows as int32) {\n        for channel in 0..g.OutputChannels {\n            const group=channel/outGroup; var sum=0.0;\n            for local in 0..inGroup {\n                for k in 0..g.Kernel {\n                    const position=row as int64*g.Stride as int64-left+k as int64*g.Dilation as int64;\n                    if (position>=0 && position<g.Rows as int64) {\n                        const at=(position as int32)*g.InputChannels+group*inGroup+local;\n                        sum+=input.Get(at)*weights.Get((channel*inGroup+local)*g.Kernel+k);\n                        if (!Valid(sum)) { return Fail(\"AccumulationValue\"); }\n                    }\n                }\n            }\n            const value=sum+bias.Get(channel);\n            if (!Valid(value)) { return Fail(\"OutputValue\"); }\n            output.Push(value);\n        }\n    }\n    return new ConvResult { Ok:true, Code:\"\", Rows:rows as int32, Channels:g.OutputChannels, Values:output };\n}\n// Dilation-one, groups-one ConvTranspose1D with raw weight layout\n// [inputChannels,outputChannels,kernel], no internal padding. The right\n// kernel-stride tail is omitted, so only rows*stride outputs are allocated.\npub fn CroppedConvTranspose1D(input:List<float64>,weights:List<float64>,bias:List<float64>,g:ConvGeometry,maxElements:int64,maxWork:int64)->ConvResult {\n    if (!Geometry(g) || g.Dilation!=1 || g.Groups!=1 || g.Kernel<g.Stride) { return Fail(\"InvalidGeometryOrBudget\"); }\n    const rows=g.Rows as int64*g.Stride as int64;\n    const error=Extent(input,weights,bias,g,rows,maxElements,maxWork);\n    if (error!=\"\") { return Fail(error); }\n    const output:List<float64> = List.New();\n    for row in 0..(rows as int32) {\n        for channel in 0..g.OutputChannels {\n            var sum=0.0;\n            for local in 0..g.InputChannels {\n                for k in 0..g.Kernel {\n                    const numerator=row-k;\n                    if (numerator>=0 && numerator%g.Stride==0) {\n                        const position=numerator/g.Stride;\n                        if (position<g.Rows) {\n                            sum+=input.Get(position*g.InputChannels+local)*weights.Get((local*g.OutputChannels+channel)*g.Kernel+k);\n                            if (!Valid(sum)) { return Fail(\"AccumulationValue\"); }\n                        }\n                    }\n                }\n            }\n            const value=sum+bias.Get(channel);\n            if (!Valid(value)) { return Fail(\"OutputValue\"); }\n            output.Push(value);\n        }\n    }\n    return new ConvResult { Ok:true, Code:\"\", Rows:rows as int32, Channels:g.OutputChannels, Values:output };\n}\n"
+          TEST="import \"../src/CausalConvolution.wang\" as Conv;\nfn Pair(a:float64,b:float64)->List<float64> { const v:List<float64> = List.New(); v.Push(a); v.Push(b); return v; }\nfn Near(a:float64,b:float64) { Assert(Math.Abs(a-b)<0.00000001); }\n@Test\nfn GroupedDilatedStrideAndCeilPadding() {\n    const g=new Conv.ConvGeometry { Rows:5, InputChannels:2, OutputChannels:2, Kernel:3, Stride:2, Dilation:2, Groups:2 };\n    const input:List<float64> = List.New();\n    for i in 1..6 { input.Push(i as float64); input.Push((i*10) as float64); }\n    const w:List<float64> = List.New(); w.Push(1.0); w.Push(2.0); w.Push(3.0); w.Push(-1.0); w.Push(0.0); w.Push(2.0);\n    const bias=Pair(0.5,-1.0);\n    const r=Conv.CausalConv1D(input,w,bias,g,24,18);\n    Assert(r.Ok); AssertEq(r.Rows,3); AssertEq(r.Channels,2); AssertEq(r.Values.Len(),6);\n    Near(r.Values.Get(0),6.5); Near(r.Values.Get(1),39.0);\n    Near(r.Values.Get(2),16.5); Near(r.Values.Get(3),79.0);\n    Near(r.Values.Get(4),10.5); Near(r.Values.Get(5),-21.0);\n    AssertEq(Conv.CausalConv1D(input,w,bias,g,23,18).Code,\"ElementBudget\");\n    AssertEq(Conv.CausalConv1D(input,w,bias,g,24,17).Code,\"WorkBudget\");\n    Near(input.Get(0),1.0);\n}\n@Test\nfn TransposeOrientationBiasAndRightCrop() {\n    const g=new Conv.ConvGeometry { Rows:2, InputChannels:2, OutputChannels:2, Kernel:3, Stride:2, Dilation:1, Groups:1 };\n    const input=Pair(1.0,2.0); input.Push(3.0); input.Push(4.0);\n    const w:List<float64> = List.New();\n    w.Push(1.0); w.Push(2.0); w.Push(3.0); w.Push(-1.0); w.Push(0.0); w.Push(1.0);\n    w.Push(2.0); w.Push(0.0); w.Push(-2.0); w.Push(3.0); w.Push(4.0); w.Push(5.0);\n    const bias=Pair(0.5,-0.5);\n    const r=Conv.CroppedConvTranspose1D(input,w,bias,g,26,48);\n    Assert(r.Ok); AssertEq(r.Rows,4); AssertEq(r.Channels,2); AssertEq(r.Values.Len(),8);\n    Near(r.Values.Get(0),5.5); Near(r.Values.Get(1),4.5);\n    Near(r.Values.Get(2),2.5); Near(r.Values.Get(3),7.5);\n    Near(r.Values.Get(4),10.5); Near(r.Values.Get(5),19.5);\n    Near(r.Values.Get(6),6.5); Near(r.Values.Get(7),15.5);\n    // Uncropped fifth row [1.5,22.5] is deliberately absent.\n    AssertEq(Conv.CroppedConvTranspose1D(input,w,bias,g,25,48).Code,\"ElementBudget\");\n    AssertEq(Conv.CroppedConvTranspose1D(input,w,bias,g,26,47).Code,\"WorkBudget\");\n}\n@Test\nfn ShapeAndAtomicNumericRefusals() {\n    const g=new Conv.ConvGeometry { Rows:2, InputChannels:1, OutputChannels:1, Kernel:1, Stride:1, Dilation:1, Groups:1 };\n    const input=Pair(1.0,1000000000000.0);\n    const w:List<float64> = List.New(); w.Push(2.0);\n    const bias:List<float64> = List.New(); bias.Push(0.0);\n    const a=Conv.CausalConv1D(input,w,bias,g,6,2);\n    AssertEq(a.Code,\"AccumulationValue\"); AssertEq(a.Values.Len(),0); AssertEq(a.Rows,0);\n    const b=Conv.CroppedConvTranspose1D(input,w,bias,g,6,2);\n    AssertEq(b.Code,\"AccumulationValue\"); AssertEq(b.Values.Len(),0);\n    input.Set(1,1000000000001.0);\n    AssertEq(Conv.CausalConv1D(input,w,bias,g,6,2).Code,\"InvalidValue\");\n    AssertEq(Conv.CausalConv1D(Pair(0.0,0.0),Pair(0.0,0.0),bias,g,6,2).Code,\"InvalidExtent\");\n    g.Stride=2;\n    AssertEq(Conv.CausalConv1D(input,w,bias,g,6,2).Code,\"InvalidGeometryOrBudget\");\n    AssertEq(Conv.CroppedConvTranspose1D(input,w,bias,g,6,2).Code,\"InvalidGeometryOrBudget\");\n    g.Groups=0;\n    AssertEq(Conv.CausalConv1D(input,w,bias,g,6,2).Code,\"InvalidGeometryOrBudget\");\n}\n"
+          SOURCE_SHA="a1155adb69671482799604738bc214ee787d183b31443dac05de277fe7e0ad12"
+          TEST_SHA="99a6297c693b3884f9824845f2e6f4364b8921907c0fa991ae9a3130babe2535"
+          RELEASE="https://github.com/neko233-com/wang-lang/releases/download/v1.1.0/"
+          ARCHIVE="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          ARCHIVE_BYTES=38791382
+          ARCHIVE_SHA="9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"
+          ARCHIVE_TERMINAL="/github-production-release-asset/1485867597/ca795d37-1043-40b7-9e35-e00923f9d99c"
+          PACKAGE_RECEIPT="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          PACKAGE_RECEIPT_SHA="5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b"
+          PACKAGE_RECEIPT_TERMINAL="/github-production-release-asset/1485867597/ecf4b26d-ae16-453c-ac6b-eaad1aa48b28"
+          BINARY_SHA="63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"
+          BINARY_BYTES=110468080
+          GIB=1024**3
+          DISK_CAP=512*1024**2
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/wang-tts" and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-causal-convolution-witness.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-causal-convolution-stock-",dir=runner_temp))
+          project=root/"project";project.mkdir()
+          receipt={"format":"wang-tts-causal-convolution-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"source_sha256":SOURCE_SHA,"test_sha256":TEST_SHA,"toolchain":"official Wang 1.1.0 stock CWANG=0 Linux x64","scope":"Three selected tiny causal convolution reference tests, each Source/WBC/native, original inline numeric data only. No vendor weights/model/audio or checkpoint acquisition.","commands":[],"modes":{},"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","CWANG":"0","XDG_CACHE_HOME":str(root/"cache"),"XDG_CONFIG_HOME":str(root/"config")}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000),"stdout_excerpt":bytes(buf[0][:4096]).decode("utf-8","replace").replace(str(root),"<owned>"),"stderr_excerpt":bytes(buf[1][:4096]).decode("utf-8","replace").replace(str(root),"<owned>")})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,path):self.path=path;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1;u=urllib.parse.urlsplit(newurl)
+                  need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="github.com" and u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.path==self.path and not u.username and not u.password and u.port in (None,443),"release-redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(name,n,digest,terminal):
+              receipt["stage"]="acquire-"+name
+              redirect=Redirect(terminal);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              dest=root/name;h=hashlib.sha256();total=0;deadline=time.monotonic()+90
+              with opener.open(urllib.request.Request(RELEASE+name,headers={"User-Agent":"wang-tts-stock-nfc-witness/1","Accept-Encoding":"identity"}),timeout=20) as r,dest.open("xb") as f:
+                  u=urllib.parse.urlsplit(r.url);need(r.status==200 and redirect.count==1 and u.hostname=="release-assets.githubusercontent.com" and u.path==terminal and r.headers.get("Content-Length")==str(n),"release-terminal")
+                  while True:
+                      need(time.monotonic()<deadline,"release-deadline")
+                      data=r.read(min(1024*1024,n-total+1))
+                      if not data:break
+                      total+=len(data);need(total<=n,"release-extent");h.update(data);f.write(data)
+              need(total==n and h.hexdigest()==digest,"release-integrity");disk()
+              return dest
+          def extract_wang(archive):
+              dest=root/"wang";selected=0;expanded=0
+              with tarfile.open(archive,"r:gz") as tar:
+                  for entry in tar:
+                      p=pathlib.PurePosixPath(entry.name)
+                      need(not p.is_absolute() and ".." not in p.parts and (entry.isfile() or entry.isdir()),"archive-member")
+                      if entry.isfile():expanded+=entry.size;need(expanded<=256*1024**2,"archive-expanded-cap")
+                      if p.name=="wang" and entry.isfile():
+                          selected+=1;need(selected==1 and entry.size==BINARY_BYTES,"binary-extent")
+                          h=hashlib.sha256();total=0
+                          with tar.extractfile(entry) as stream,dest.open("xb") as out:
+                              while True:
+                                  data=stream.read(1024*1024)
+                                  if not data:break
+                                  total+=len(data);need(total<=BINARY_BYTES,"binary-extent");h.update(data);out.write(data)
+                          need(total==BINARY_BYTES and h.hexdigest()==BINARY_SHA,"binary-integrity")
+              need(selected==1,"binary-identity")
+              with dest.open("rb") as f:header=f.read(20)
+              need(header[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",header,18)[0]==62,"binary-architecture")
+              dest.chmod(0o700);disk();return dest
+          WANG_CAUSAL_CONV_WORKER_1
+      - name: Stage exact worker segment 2
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-causal-convolution-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_CAUSAL_CONV_WORKER_2'
+          def machine_result(raw,mode,names):
+              def unique_pairs(pairs):
+                  value={}
+                  for key,item in pairs:
+                      need(key not in value,"machine-duplicate-key")
+                      value[key]=item
+                  return value
+              def invalid_constant(value):
+                  need(False,"machine-json-constant")
+              d=json.loads(raw.decode("utf8",errors="strict"),object_pairs_hook=unique_pairs,parse_constant=invalid_constant)
+              need(type(d) is dict and d.get("format")=="wang-tests-result/1" and d.get("ok") is True and d.get("scope")==("executed-vm-tests" if mode=="Source" else "executed-wbc-tests") and d.get("diagnostics")==[],"machine-mode")
+              counts=d.get("counts")
+              expected={"files":1,"passed":len(names),"failed":0,"skipped":0,"unsupported":0,"total":len(names)}
+              need(type(counts) is dict and counts==expected and all(type(v) is int for v in counts.values()),"machine-counts")
+              files=d.get("files")
+              need(type(files) is list and len(files)==1 and type(files[0]) is dict,"machine-files")
+              file=files[0];file_counts=file.get("counts")
+              need(file.get("status")=="pass" and file.get("diagnostics")==[] and file.get("excluded")==[] and type(file_counts) is dict and file_counts=={k:v for k,v in expected.items() if k!="files"} and all(type(v) is int for v in file_counts.values()),"machine-file")
+              rows=file.get("cases")
+              need(type(rows) is list and len(rows)==len(names) and all(type(r) is dict and type(r.get("name")) is str and r.get("status")=="pass" and r.get("diagnostics")==[] and r.get("output")=="" and r.get("skip_reason") is None for r in rows) and {r["name"] for r in rows}==names,"machine-cases")
+              return {"scope":d["scope"],"counts":counts,"cases":sorted(r["name"] for r in rows)}
+          try:
+              need(shutil.disk_usage(root).free>=2*GIB,"free-scratch")
+              need(sha(SOURCE.encode())==SOURCE_SHA and sha(TEST.encode())==TEST_SHA,"candidate-integrity")
+              (project/"src").mkdir();(project/"tests").mkdir()
+              (project/"src/CausalConvolution.wang").write_bytes(SOURCE.encode())
+              target=project/"tests/CausalConvolution.test.wang";target.write_bytes(TEST.encode())
+              meta=acquire(PACKAGE_RECEIPT,2380,PACKAGE_RECEIPT_SHA,PACKAGE_RECEIPT_TERMINAL)
+              package=json.loads(meta.read_bytes())
+              need(package["version"]=="1.1.0" and package["cwang"]=="0" and package["target"]=="x86_64-unknown-linux-musl" and package["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and package["archive"]["bytes"]==ARCHIVE_BYTES and package["archive"]["sha256"]==ARCHIVE_SHA and package["payload"]["wang"]["bytes"]==BINARY_BYTES and package["payload"]["wang"]["sha256"]==BINARY_SHA,"official-release-receipt")
+              receipt["release"]={"source":package["source_commit"],"archive_sha256":ARCHIVE_SHA,"archive_bytes":ARCHIVE_BYTES,"receipt_sha256":PACKAGE_RECEIPT_SHA,"binary_sha256":BINARY_SHA,"binary_bytes":BINARY_BYTES}
+              archive=acquire(ARCHIVE,ARCHIVE_BYTES,ARCHIVE_SHA,ARCHIVE_TERMINAL)
+              wang=extract_wang(archive)
+              version,_=run("version",[wang,"--version"],15)
+              need(version==b"wang 1.1.0\n" and receipt["commands"][-1]["stderr_bytes"]==0,"stock-version")
+              receipt["synthetic"]={"original_inline_numeric_only":True,"real_weights":False,"files":0}
+              names={"GroupedDilatedStrideAndCeilPadding","TransposeOrientationBiasAndRightCrop","ShapeAndAtomicNumericRefusals"}
+              strict,_=run("strict",[wang,"check",target,"--ownership"],45)
+              need(receipt["commands"][-1]["stderr_bytes"]==0 and re.fullmatch(rb"ok: [0-9]+ module\(s\), [0-9]+ function\(s\), [0-9]+ struct\(s\)\nownership: ok \(single-owner model\)\n",strict) is not None,"strict-result")
+              for mode,flags in (("Source",["--result-json"]),("WBC",["--wbc","--wbc-timeout-ms","30000","--result-json"]),("Native",["--native","--native-timeout-ms","30000","-v"])):
+                  raw,status=run(mode,[wang,"test",target,"--strict","-j","1",*flags],90)
+                  need(status==0 and receipt["commands"][-1]["stderr_bytes"]==0,"selected-stdio")
+                  if mode=="Native":
+                      out=raw.decode("utf8")
+                      tests=[line for line in out.splitlines() if line.startswith("test ")]
+                      summaries=[line for line in out.splitlines() if line.startswith("native:")]
+                      need(sorted(tests)==sorted("test "+name+" ... ok" for name in names) and summaries==["native: "+str(len(names))+" passed, 0 failed, 0 unsupported, 1 file(s)"],"native-results")
+                      result={"passed":len(names),"failed":0,"unsupported":0,"files":1,"cases":sorted(names)}
+                  else:result=machine_result(raw,mode,names)
+                  receipt["modes"][mode]=result
+              need(set(receipt["modes"])=={"Source","WBC","Native"},"all-modes")
+              receipt["status"]="Passed";receipt["stage"]="complete"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["status"]="Failed";receipt["stage"]="cleanup"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Causal convolution stock witness",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Passed" and receipt["cleanup"] else 1)
+          WANG_CAUSAL_CONV_WORKER_2
+      - name: Verify exact worker and run scoped causal convolution reference fixtures
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-causal-convolution-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          printf '%s  %s\n' '0f1d82902f1bc24af36f6faa89c90f4d23b0810ec6f30b70c9e568949dedb762' "$owned/worker.py" | sha256sum -c -
+          python3.12 -I "$owned/worker.py"
+      - name: Retain only bounded redacted JSON evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-causal-convolution-witness
+          path: ${{ runner.temp }}/wang-tts-causal-convolution-witness.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retire only owned worker staging
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-causal-convolution-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if test -d "$owned" && test ! -L "$owned"; then
+            rm -f -- "$owned/worker.py"
+            rmdir -- "$owned"
+          fi
