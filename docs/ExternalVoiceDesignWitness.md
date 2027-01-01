@@ -36,3 +36,7 @@ The quality receipt explicitly reports `one_line_accepted: true`: RMS floor pass
 Compact ZIP 7,736 bytes SHA-256 `4cf8b290b43ea01fc948c72af4c0d0e4f87ab2b19790a3cf6ce4879112645c07`; raw JSON 21,350 bytes SHA-256 `93c0055c1a4087c5c45548876d6a922929319d6fe44776a949ea2f81770a5283`. The actual output raw f32 and PCM16 hashes differ slightly from the initial run; the reported signal and codec counts are very close, but this is not bitwise reproducibility or a broad repeatability claim.
 
 This confirms a genuine short, intelligible prompt-defined line from the frozen official external VoiceDesign setup on this CPU runner. It does not show that the requested reassuring style is perceptually achieved, nor qualify long dialogue, repeatable character identity, acting, Mandarin/Japanese, or real-time operation. Generation alone took about 12.73 times waveform duration on this CPU configuration. Wang-native model execution and independent perceptual acceptance remain separate work.
+
+## Subsequent Mandarin character reuse witness
+
+The separate [Mandarin fictional-character reuse witness](ExternalMandarinCharacterWitness.md) generated one original fictional Mandarin reference and two subsequent short Base lines with one prepared conditioning; the prior English-only result above remains unchanged. Its independent selected CER and synthetic speaker-contrast evidence are not general emotion, identity or prompt-adherence claims.
