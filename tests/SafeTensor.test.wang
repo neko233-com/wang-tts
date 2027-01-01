@@ -1,0 +1,69 @@
+import "../src/Lib.wang" as Tts;
+
+fn Prefix(header: string) -> bytes {
+    const raw = header.AsBytes();
+    const prefix = Bytes.New(raw.Len()+8);
+    var remainder = raw.Len();
+    var index: int32 = 0;
+    while (index < 8) {
+        prefix[index] = remainder % 256;
+        remainder /= 256;
+        index += 1;
+    }
+    index = 0;
+    while (index < raw.Len()) {
+        prefix[index+8] = raw[index];
+        index += 1;
+    }
+    return prefix;
+}
+@Test
+fn ModelHeaderUnorderedScalarEmpty() {
+    const prefix = Prefix(r#"{"voice.layers.2":{"shape":[2,2],"data_offsets":[4,12],"dtype":"BF16"},"__metadata__":{"description":"合成"},"scalar":{"dtype":"F32","data_offsets":[0,4],"shape":[]},"empty":{"dtype":"F16","shape":[2,0],"data_offsets":[12,12]}} "#);
+    const result = Tts.InspectModelHeader(prefix,prefix.Len() as int64 + 12,4096,10);
+    Assert(result.Ok);
+    AssertEq(result.DataStart,prefix.Len() as int64);
+    AssertEq(result.DataBytes,12);
+    AssertEq(result.Tensors.Len(),3);
+    AssertEq(result.Tensors.Get(0).Name,"voice.layers.2");
+    AssertEq(result.Tensors.Get(0).Dtype,"BF16");
+    AssertEq(result.Tensors.Get(0).Shape.Get(1),2);
+    AssertEq(result.Tensors.Get(0).Begin,4);
+    AssertEq(result.Tensors.Get(1).Shape.Len(),0);
+}
+@Test
+fn ModelHeaderRejectsOverlapAndHoles() {
+    const overlap = Prefix(r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"b":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#);
+    const result = Tts.InspectModelHeader(overlap,overlap.Len() as int64 + 8,4096,10);
+    AssertEq(result.Code,"InvalidCoverage");
+    AssertEq(result.Tensors.Len(),0);
+    const hole = Prefix(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#);
+    AssertEq(Tts.InspectModelHeader(hole,hole.Len() as int64 + 8,4096,10).Code,"InvalidCoverage");
+    const dup = Prefix(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},"\u0061":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#);
+    AssertEq(Tts.InspectModelHeader(dup,dup.Len() as int64+8,4096,10).Code,"DuplicateOrInvalidName");
+}
+@Test
+fn ModelHeaderHugeLogicalLayoutTinyPrefix() {
+    const prefix = Prefix(r#"{"large":{"dtype":"F32","shape":[274877906944],"data_offsets":[0,1099511627776]}}"#);
+    const good = Tts.InspectModelHeader(prefix,prefix.Len() as int64 + 1099511627776,4096,10);
+    Assert(good.Ok);
+    AssertEq(good.DataBytes,1099511627776);
+    AssertEq(good.Tensors.Get(0).Shape.Get(0),274877906944);
+    AssertEq(Tts.InspectModelHeader(prefix,prefix.Len() as int64+4,4096,10).Code,"InvalidTensor");
+    const huge = Prefix(r#"{"large":{"dtype":"F32","shape":[281474976710655,281474976710655],"data_offsets":[0,4]}}"#);
+    AssertEq(Tts.InspectModelHeader(huge,huge.Len() as int64+4,4096,10).Code,"InvalidTensor");
+}
+@Test
+fn ModelHeaderRejectsInvalidSchemaAndPrefix() {
+    const meta = Prefix(r#"{"__metadata__":{"unsafe":1}}"#);
+    AssertEq(Tts.InspectModelHeader(meta,meta.Len() as int64,4096,10).Code,"InvalidMetadata");
+    const unknown = Prefix(r#"{"a":{"dtype":"F8","shape":[1],"data_offsets":[0,1]}}"#);
+    AssertEq(Tts.InspectModelHeader(unknown,unknown.Len() as int64+1,4096,10).Code,"InvalidTensor");
+    const duplicate = Prefix(r#"{"a":{"dtype":"F32","dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#);
+    AssertEq(Tts.InspectModelHeader(duplicate,duplicate.Len() as int64+4,4096,10).Code,"InvalidTensor");
+    const padding = Prefix(r"{}" + "\n");
+    AssertEq(Tts.InspectModelHeader(padding,padding.Len() as int64,4096,10).Code,"InvalidHeaderPadding");
+    const header = Prefix(r"{}");
+    header[7] = 1;
+    AssertEq(Tts.InspectModelHeader(header,header.Len() as int64,4096,10).Code,"HeaderLength");
+}

@@ -1,4 +1,5 @@
 import Utf8;
+import "./SafeTensor.wang" as SafeTensor;
 
 pub class VoiceProfile {
     Id: string;
@@ -86,4 +87,9 @@ pub fn ValidatePcm(profile: VoiceProfile, job: SpeechJob, pcm: bytes, maxPcmByte
     const size = pcm.Len() as int64;
     if (size == 0 || size > admitted.MaxPcmBytes || size % (job.Channels as int64 * 4) != 0) { return "InvalidPcmExtent"; }
     return "";
+}
+
+// Independent SafeTensors prefix metadata check; no file, model or provider IO.
+pub fn InspectModelHeader(prefix: bytes, logicalFileBytes: int64, maxHeaderBytes: int32, maxTensors: int32) -> SafeTensor.Layout {
+    return SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);
 }

@@ -1,0 +1,212 @@
+// Independent SafeTensors header reader. No file/network IO or executable metadata.
+import JsonWire;
+import Utf8;
+
+pub class TensorDescriptor {
+    Name: string;
+    Dtype: string;
+    Shape: List<int64>;
+    Begin: int64;
+    End: int64;
+}
+pub class Layout {
+    Ok: bool;
+    Code: string;
+    DataStart: int64;
+    DataBytes: int64;
+    Tensors: List<TensorDescriptor>;
+}
+fn Reject(code: string) -> Layout {
+    return new Layout { Ok: false, Code: code, DataStart: 0, DataBytes: 0, Tensors: List.New() };
+}
+fn Width(dtype: string) -> int64 {
+    if (dtype == "F64" || dtype == "I64" || dtype == "U64") { return 8; }
+    if (dtype == "F32" || dtype == "I32" || dtype == "U32") { return 4; }
+    if (dtype == "F16" || dtype == "BF16" || dtype == "I16" || dtype == "U16") { return 2; }
+    if (dtype == "I8" || dtype == "U8" || dtype == "BOOL") { return 1; }
+    return 0;
+}
+fn InvalidTensor() -> TensorDescriptor {
+    return new TensorDescriptor { Name: "", Dtype: "", Shape: List.New(), Begin: -1, End: -1 };
+}
+class HeaderReader {
+    Scan: JsonWire.Scan;
+    Index: int32;
+    Valid: bool;
+
+    fn Kind() -> string {
+        if (self.Index < self.Scan.tokens.Len()) { return self.Scan.tokens.Get(self.Index).kind; }
+        return "";
+    }
+    // The scanner already validates comma/colon grammar; skip those delimiters after each token.
+    fn Advance() {
+        self.Index += 1;
+        while (self.Kind() == "colon" || self.Kind() == "comma") { self.Index += 1; }
+    }
+    fn Consume(kind: string) -> bool {
+        if (!self.Valid || self.Kind() != kind) { self.Valid = false; return false; }
+        self.Advance();
+        return true;
+    }
+    fn Text(kind: string) -> string {
+        if (!self.Valid || self.Kind() != kind) { self.Valid = false; return ""; }
+        const token = self.Scan.tokens.Get(self.Index);
+        self.Advance();
+        if (token.end-token.start > 4096) { self.Valid = false; return ""; }
+        const decoded = JsonWire.decode_string_window(self.Scan.data, token.start, token.end-token.start, 4096, 4096);
+        if (!decoded.ok) { self.Valid = false; return ""; }
+        return decoded.data.AsString();
+    }
+    fn Integer() -> int64 {
+        if (!self.Valid || self.Kind() != "number") { self.Valid = false; return -1; }
+        const token = self.Scan.tokens.Get(self.Index);
+        self.Advance();
+        const parsed = JsonWire.read_i64_window(self.Scan.data, token.start, token.end-token.start);
+        if (!parsed.ok || parsed.value < 0 || self.Scan.data[token.start] == 45) { self.Valid = false; return -1; }
+        return parsed.value;
+    }
+    fn Metadata() -> bool {
+        if (!self.Consume("object_start")) { return false; }
+        const seen: Set<string> = Set.New();
+        while (self.Valid && self.Kind() != "object_end") {
+            const key = self.Text("key");
+            if (!self.Valid || seen.Has(key) || seen.Len() >= 256) { return false; }
+            seen.Add(key);
+            const value = self.Text("string");
+            if (!self.Valid) { return false; }
+        }
+        return self.Consume("object_end");
+    }
+    fn Tensor(name: string, dataBytes: int64) -> TensorDescriptor {
+        if (!self.Consume("object_start")) { return InvalidTensor(); }
+        const shape: List<int64> = List.New();
+        var dtype = "";
+        var begin: int64 = -1;
+        var end: int64 = -1;
+        var sawShape = false;
+        var sawType = false;
+        var sawOffsets = false;
+        while (self.Valid && self.Kind() != "object_end") {
+            const field = self.Text("key");
+            if (!self.Valid) { return InvalidTensor(); }
+            if (field == "dtype" && !sawType) {
+                sawType = true;
+                dtype = self.Text("string");
+            } else if (field == "shape" && !sawShape) {
+                sawShape = true;
+                if (!self.Consume("array_start")) { return InvalidTensor(); }
+                while (self.Valid && self.Kind() != "array_end") {
+                    if (shape.Len() >= 16) { return InvalidTensor(); }
+                    const dim = self.Integer();
+                    if (dim < 0 || dim > 281474976710655) { return InvalidTensor(); }
+                    shape.Push(dim);
+                }
+                if (!self.Consume("array_end")) { return InvalidTensor(); }
+            } else if (field == "data_offsets" && !sawOffsets) {
+                sawOffsets = true;
+                if (!self.Consume("array_start")) { return InvalidTensor(); }
+                begin = self.Integer();
+                end = self.Integer();
+                if (!self.Consume("array_end")) { return InvalidTensor(); }
+            } else { return InvalidTensor(); }
+        }
+        if (!self.Consume("object_end") || !sawShape || !sawType || !sawOffsets || begin < 0 || end < begin || end > dataBytes) { return InvalidTensor(); }
+        const width = Width(dtype);
+        if (width == 0) { return InvalidTensor(); }
+        var empty = false;
+        var i: int32 = 0;
+        while (i < shape.Len()) {
+            if (shape.Get(i) == 0) { empty = true; }
+            i += 1;
+        }
+        var expected: int64 = 0;
+        if (!empty) {
+            const limit = dataBytes / width;
+            var elements: int64 = 1;
+            if (elements > limit) { return InvalidTensor(); }
+            i = 0;
+            while (i < shape.Len()) {
+                const dim = shape.Get(i);
+                if (dim > limit / elements) { return InvalidTensor(); }
+                elements *= dim;
+                i += 1;
+            }
+            expected = elements * width;
+        }
+        if (end - begin != expected) { return InvalidTensor(); }
+        return new TensorDescriptor { Name: name, Dtype: dtype, Shape: shape, Begin: begin, End: end };
+    }
+}
+// Exact prefix (8-byte length + JSON header) and separately known logical file extent.
+// No tensor data is read or copied. Only complete, contiguous layouts are returned.
+pub fn Inspect(prefix: bytes, logicalFileBytes: int64, maxHeaderBytes: int32, maxTensors: int32) -> Layout {
+    if (maxHeaderBytes < 2 || maxHeaderBytes > 1048576 || maxTensors < 1 || maxTensors > 4096 || prefix.Len() < 10 || logicalFileBytes < prefix.Len() as int64) { return Reject("InvalidBounds"); }
+    var index: int32 = 4;
+    while (index < 8) {
+        if (prefix[index] != 0) { return Reject("HeaderLength"); }
+        index += 1;
+    }
+    var length: int64 = 0;
+    var factor: int64 = 1;
+    index = 0;
+    while (index < 4) {
+        length += (prefix[index] as int64) * factor;
+        factor *= 256;
+        index += 1;
+    }
+    if (length < 2 || length > maxHeaderBytes as int64 || length + 8 != prefix.Len() as int64 || prefix[8] != 123) { return Reject("HeaderLength"); }
+    const header = prefix.Slice(8, prefix.Len());
+    if (!Utf8.valid(header)) { return Reject("InvalidHeader"); }
+    // Format permits trailing ASCII space padding only.
+    index = header.Len()-1;
+    while (index >= 0 && header[index] == 32) { index -= 1; }
+    if (index < 0 || header[index] != 125) { return Reject("InvalidHeaderPadding"); }
+    const scan = JsonWire.scan_window(header, 0, header.Len(), maxHeaderBytes, 8, 100000);
+    if (!scan.ok) { return Reject("InvalidHeader"); }
+    const dataBytes = logicalFileBytes - prefix.Len() as int64;
+    const reader = new HeaderReader { Scan: scan, Index: 0, Valid: true };
+    if (!reader.Consume("object_start")) { return Reject("InvalidHeader"); }
+    const names: Set<string> = Set.New();
+    const intervals: Map<string,int64> = Map.New();
+    const boundaries: Set<string> = Set.New();
+    const empties: List<int64> = List.New();
+    const tensors: List<TensorDescriptor> = List.New();
+    while (reader.Valid && reader.Kind() != "object_end") {
+        const name = reader.Text("key");
+        if (!reader.Valid || name == "" || names.Has(name)) { return Reject("DuplicateOrInvalidName"); }
+        names.Add(name);
+        if (name == "__metadata__") {
+            if (!reader.Metadata()) { return Reject("InvalidMetadata"); }
+        } else {
+            if (tensors.Len() >= maxTensors) { return Reject("TensorLimit"); }
+            const tensor = reader.Tensor(name, dataBytes);
+            if (tensor.Begin < 0) { return Reject("InvalidTensor"); }
+            if (tensor.Begin == tensor.End) {
+                empties.Push(tensor.Begin);
+            } else {
+                const key = ToString(tensor.Begin);
+                if (intervals.Has(key)) { return Reject("InvalidCoverage"); }
+                intervals.Set(key, tensor.End);
+            }
+            tensors.Push(tensor);
+        }
+    }
+    if (!reader.Consume("object_end") || reader.Index != reader.Scan.tokens.Len()) { return Reject("InvalidHeader"); }
+    var position: int64 = 0;
+    var visited: int32 = 0;
+    boundaries.Add("0");
+    while (position < dataBytes) {
+        const key = ToString(position);
+        if (!intervals.Has(key)) { return Reject("InvalidCoverage"); }
+        position = intervals.Get(key);
+        boundaries.Add(ToString(position));
+        visited += 1;
+    }
+    if (visited != intervals.Len()) { return Reject("InvalidCoverage"); }
+    index = 0;
+    while (index < empties.Len()) {
+        if (!boundaries.Has(ToString(empties.Get(index)))) { return Reject("InvalidCoverage"); }
+        index += 1;
+    }
+    return new Layout { Ok: true, Code: "", DataStart: prefix.Len() as int64, DataBytes: dataBytes, Tensors: tensors };
+}
