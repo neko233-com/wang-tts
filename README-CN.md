@@ -77,6 +77,8 @@
 
 `RunVerifiedTextInput` 真实执行显式 token ID 嵌入→验证带偏置第一投影与稳定 binary64 SiLU→验证带偏置第二投影；`RunVerifiedBiasedInput` 支持已备隐藏行的带偏置投影。固定官方源导出 `RunQwen3TtsVerifiedTextInput`、`RunQwen3TtsVerifiedPredictorInput`、`GatherQwen3TtsVerifiedCodecRows` 绑定文本 resize、small-to-MTP、Talker/Predictor codec group 名称及形状。显式稳定本地选区、独立预期哈希、有界预算、失败无部分结果。复用原创768字节直接 stock0 Mac 三模式各3/3，ID[1,0]合成双投影/末偏置哈希拒绝；独立包入口五个委托，ID[0,1]输出镜像[2.7615941559557644,1.7310585786300048；反序]、偏置[0,1]→[1,2]、预算/名称/形状/group拒绝，VM/WBC/Native 各1/1；严格根353函数/28模块、样例361/29，零所有权诊断。[验证 Qwen 输入](docs/VerifiedQwenInput.md)。无真实Qwen模型/分词/codec音频/语音、完整文件身份、性能或其他平台声称。
 
+`ByteSymbol`、`LoadByteBpe`、`EncodeByteBpePieces` 实现 GPT2 字节字母表、严格有界平面词表 JSON/CRLF-LF 合并表、独立原始哈希，以及显式调用方已做 NFC/预分片 UTF-8 的有序 rank BPE。自有键/ID 重复检测，无通用4096键限制；完整字母表、合并引用、工作预算、禁止跨分片。原创内存2200B/80B 合成词表直接 stock0 Mac 三模式各3/3，中文/ASCII 等精确 ID 与39步预算，边界/格式拒绝。独立包入口 [abab,中,space+a]→[262,257,263] 15步及差一预算拒绝，各模式1/1；严格根373函数/29模块、样例379/30，零所有权诊断。[字节 BPE](docs/ByteBpe.md)。尚无原始Qwen2全文NFC/Unicode预分词/新增特殊token、真实模型词表/完整分词或语音、性能及其他平台声称。
+
 ## Agent 本地批量规划、客观 PCM 检查和断点续跑 CLI
 
 详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：

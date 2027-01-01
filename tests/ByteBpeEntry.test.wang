@@ -1,0 +1,48 @@
+import "../src/Lib.wang" as WangTts;
+import "../src/ByteBpe.wang" as Bpe;
+import JsonWire;
+fn Quote(value: string) -> string {
+    const b=value.AsBytes();
+    const result=JsonWire.quote_string_window(b,0,b.Len(),4096,8192);
+    Assert(result.ok); return result.data.AsString();
+}
+fn Vocabulary(mode: int32) -> bytes {
+    var text=r#"{"#; var first=true;
+    for i in 0..256 {
+        if (!(mode==3 && i==0)) {
+            if (!first) { text+=","; } first=false;
+            text+=Quote(WangTts.ByteSymbol(i))+":"+ToString(i);
+        }
+    }
+    const extra: List<string> = List.New();
+    extra.Push("ä¸"); extra.Push("ä¸Ń"); extra.Push("æĸ"); extra.Push("æĸĩ");
+    extra.Push("ä¸Ńæĸĩ"); extra.Push("ab"); extra.Push("abab"); extra.Push("Ġa");
+    for i in 0..extra.Len() { text+=","+Quote(extra.Get(i))+":"+ToString(256+i); }
+    if (mode==1) { text+=r#","\u0061":999"#; }
+    if (mode==2) { text+=r#","zz":97"#; }
+    if (mode==4) { text+=r#","zz":1.0"#; }
+    return (text+r#"}"#).AsBytes();
+}
+fn Merges() -> bytes { return "#version: 0.2\r\nä ¸\r\nä¸ Ń\r\næ ĸ\r\næĸ ĩ\r\nä¸Ń æĸĩ\r\na b\r\nab ab\r\nĠ a\r\n".AsBytes(); }
+fn RawDigest(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes(); const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn Model() -> Bpe.ByteBpeTable {
+    const vocab=Vocabulary(0); const merges=Merges();
+    AssertEq(vocab.Len(),2200); AssertEq(merges.Len(),80);
+    return WangTts.LoadByteBpe(vocab,merges,"86f0ed44dc79d38ddd28f9e397aed3dd530df964d01feefb7b96b606595eab31",
+        "1c6b138a048626e0481fbb4f031f90ad9f475cde06bbf640973f3d9b560c1f8c",264,8,264);
+}
+@Test
+fn ByteBpePackageEntry() {
+    AssertEq(WangTts.ByteSymbol(10),"Ċ"); AssertEq(WangTts.ByteSymbol(32),"Ġ");
+    const model=Model(); Assert(model.Ok);
+    const pieces: List<string> = List.New(); pieces.Push("abab"); pieces.Push("中"); pieces.Push(" a");
+    const result=WangTts.EncodeByteBpePieces(model,pieces,16,16,3,15);
+    Assert(result.Ok); AssertEq(result.TokenIds.Len(),3); AssertEq(result.Work,15);
+    AssertEq(result.TokenIds.Get(0),262); AssertEq(result.TokenIds.Get(1),257); AssertEq(result.TokenIds.Get(2),263);
+    const low=WangTts.EncodeByteBpePieces(model,pieces,16,16,3,14);
+    Assert(!low.Ok); AssertEq(low.Code,"WorkBudget"); AssertEq(low.TokenIds.Len(),0);
+}

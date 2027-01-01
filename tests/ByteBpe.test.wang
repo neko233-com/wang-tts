@@ -1,0 +1,83 @@
+import "../src/ByteBpe.wang" as Bpe;
+import JsonWire;
+fn Quote(value: string) -> string {
+    const b=value.AsBytes();
+    const result=JsonWire.quote_string_window(b,0,b.Len(),4096,8192);
+    Assert(result.ok); return result.data.AsString();
+}
+fn Vocabulary(mode: int32) -> bytes {
+    var text=r#"{"#; var first=true;
+    for i in 0..256 {
+        if (!(mode==3 && i==0)) {
+            if (!first) { text+=","; } first=false;
+            text+=Quote(Bpe.ByteSymbol(i))+":"+ToString(i);
+        }
+    }
+    const extra: List<string> = List.New();
+    extra.Push("ä¸"); extra.Push("ä¸Ń"); extra.Push("æĸ"); extra.Push("æĸĩ");
+    extra.Push("ä¸Ńæĸĩ"); extra.Push("ab"); extra.Push("abab"); extra.Push("Ġa");
+    for i in 0..extra.Len() { text+=","+Quote(extra.Get(i))+":"+ToString(256+i); }
+    if (mode==1) { text+=r#","\u0061":999"#; }
+    if (mode==2) { text+=r#","zz":97"#; }
+    if (mode==4) { text+=r#","zz":1.0"#; }
+    return (text+r#"}"#).AsBytes();
+}
+fn Merges() -> bytes { return "#version: 0.2\r\nä ¸\r\nä¸ Ń\r\næ ĸ\r\næĸ ĩ\r\nä¸Ń æĸĩ\r\na b\r\nab ab\r\nĠ a\r\n".AsBytes(); }
+fn RawDigest(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes(); const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn Model() -> Bpe.ByteBpeTable {
+    const vocab=Vocabulary(0); const merges=Merges();
+    AssertEq(vocab.Len(),2200); AssertEq(merges.Len(),80);
+    return Bpe.LoadByteBpe(vocab,merges,"86f0ed44dc79d38ddd28f9e397aed3dd530df964d01feefb7b96b606595eab31",
+        "1c6b138a048626e0481fbb4f031f90ad9f475cde06bbf640973f3d9b560c1f8c",264,8,264);
+}
+fn Pieces() -> List<string> {
+    const p: List<string> = List.New(); p.Push("中文"); p.Push("abab"); p.Push(" a"); p.Push("\n"); return p;
+}
+@Test
+fn ExactByteAlphabetAndMandarinRankMerges() {
+    AssertEq(Bpe.ByteSymbol(0),"Ā"); AssertEq(Bpe.ByteSymbol(32),"Ġ"); AssertEq(Bpe.ByteSymbol(33),"!");
+    AssertEq(Bpe.ByteSymbol(127),"ġ"); AssertEq(Bpe.ByteSymbol(160),"ł"); AssertEq(Bpe.ByteSymbol(173),"Ń");
+    AssertEq(Bpe.ByteSymbol(255),"ÿ"); AssertEq(Bpe.ByteSymbol(256),"");
+    const model=Model();
+    Assert(model.Ok); AssertEq(model.VocabularyCount,264); AssertEq(model.MergeCount,8);
+    const result=Bpe.EncodeByteBpePieces(model,Pieces(),16,32,4,39);
+    Assert(result.Ok); AssertEq(result.TokenIds.Len(),4); AssertEq(result.Work,39);
+    AssertEq(result.TokenIds.Get(0),260); AssertEq(result.TokenIds.Get(1),262); AssertEq(result.TokenIds.Get(2),263); AssertEq(result.TokenIds.Get(3),10);
+}
+@Test
+fn PieceBoundariesAndAtomicBudgetRefusal() {
+    const model=Model(); Assert(model.Ok);
+    const pieces: List<string> = List.New(); pieces.Push("中"); pieces.Push("文"); pieces.Push("a"); pieces.Push("b");
+    const result=Bpe.EncodeByteBpePieces(model,pieces,16,32,4,12);
+    Assert(result.Ok); AssertEq(result.TokenIds.Get(0),257); AssertEq(result.TokenIds.Get(1),259);
+    AssertEq(result.TokenIds.Get(2),97); AssertEq(result.TokenIds.Get(3),98);
+    AssertEq(result.Work,12);
+    const low=Bpe.EncodeByteBpePieces(model,Pieces(),16,32,4,38);
+    Assert(!low.Ok); AssertEq(low.Code,"WorkBudget"); AssertEq(low.TokenIds.Len(),0);
+    const short=Bpe.EncodeByteBpePieces(model,Pieces(),16,32,3,39);
+    Assert(!short.Ok); AssertEq(short.Code,"TokenBudget"); AssertEq(short.TokenIds.Len(),0);
+    AssertEq(Bpe.EncodeByteBpePieces(model,Pieces(),5,32,4,39).Code,"PieceByteBudget");
+    AssertEq(Bpe.EncodeByteBpePieces(model,Pieces(),16,12,4,39).Code,"TotalByteBudget");
+}
+@Test
+fn FlatParserRefusesDuplicateIdsKeysAndMalformedMerges() {
+    const merges=Merges(); const mergeHash=RawDigest(merges);
+    const a=Vocabulary(1);
+    AssertEq(Bpe.LoadByteBpe(a,merges,RawDigest(a),mergeHash,265,8,264).Code,"VocabularyToken");
+    const b=Vocabulary(2);
+    AssertEq(Bpe.LoadByteBpe(b,merges,RawDigest(b),mergeHash,265,8,264).Code,"VocabularyId");
+    const c=Vocabulary(3);
+    AssertEq(Bpe.LoadByteBpe(c,merges,RawDigest(c),mergeHash,264,8,264).Code,"MissingByteSymbol");
+    const d=Vocabulary(4);
+    Assert(!Bpe.LoadByteBpe(d,merges,RawDigest(d),mergeHash,265,8,264).Ok);
+    const vocab=Vocabulary(0); const vocabHash=RawDigest(vocab);
+    const duplicated=(merges.AsString()+"a b\n").AsBytes();
+    AssertEq(Bpe.LoadByteBpe(vocab,duplicated,vocabHash,RawDigest(duplicated),264,9,264).Code,"DuplicateMerge");
+    const loneCr="a b\r".AsBytes();
+    AssertEq(Bpe.LoadByteBpe(vocab,loneCr,vocabHash,RawDigest(loneCr),264,8,264).Code,"MergePair");
+    AssertEq(Bpe.LoadByteBpe(vocab,merges,"0000000000000000000000000000000000000000000000000000000000000000",mergeHash,264,8,264).Code,"TableIdentityMismatch");
+}

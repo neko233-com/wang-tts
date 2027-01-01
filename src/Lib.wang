@@ -23,6 +23,7 @@ import "./VerifiedTensorFile.wang" as VerifiedTensorFile;
 import "./VerifiedGroupedLayer.wang" as VerifiedGroupedLayer;
 import "./VerifiedGroupedStack.wang" as VerifiedGroupedStack;
 import "./VerifiedQwenInput.wang" as VerifiedQwenInput;
+import "./ByteBpe.wang" as ByteBpe;
 
 pub class VoiceProfile {
     Id: string;
@@ -305,4 +306,13 @@ pub fn RunQwen3TtsVerifiedPredictorInput(input: List<float64>, rows: int32, file
 }
 pub fn GatherQwen3TtsVerifiedCodecRows(role: string, group: int32, ids: List<int64>, file: VerifiedQwenInput.VerifiedInputFile, budget: VerifiedGroupedLayer.VerifiedLayerBudget) -> VerifiedTensorFile.VerifiedTensorValues {
     return VerifiedQwenInput.GatherQwen3TtsVerifiedCodecRows(role,group,ids,file,budget);
+}
+
+// Bounded byte-BPE on explicit caller-NFC/pretokenized pieces.
+pub fn ByteSymbol(value: int32) -> string { return ByteBpe.ByteSymbol(value); }
+pub fn LoadByteBpe(vocab: bytes, merges: bytes, expectedVocabSha256: string, expectedMergesSha256: string, maxEntries: int32, maxMerges: int32, tokenIdExclusive: int64) -> ByteBpe.ByteBpeTable {
+    return ByteBpe.LoadByteBpe(vocab,merges,expectedVocabSha256,expectedMergesSha256,maxEntries,maxMerges,tokenIdExclusive);
+}
+pub fn EncodeByteBpePieces(table: ByteBpe.ByteBpeTable, pieces: List<string>, maxPieceBytes: int32, maxTotalBytes: int32, maxTokens: int32, maxWork: int64) -> ByteBpe.ByteBpeResult {
+    return ByteBpe.EncodeByteBpePieces(table,pieces,maxPieceBytes,maxTotalBytes,maxTokens,maxWork);
 }
