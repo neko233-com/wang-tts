@@ -1,0 +1,25 @@
+# Causal grouped-query reference block, including functional KV extension
+
+The pure Wang `src/GroupedTransformerBlock.wang` and package alias `WangTts.RunGroupedTransformerBlock` is an actual numerical block inspired by the public Qwen3-TTS talker/code-predictor architecture, **not an upstream checkpoint compatibility claim**. The official [model source](https://github.com/QwenLM/Qwen3-TTS/blob/main/qwen_tts/core/models/modeling_qwen3_tts.py) applies Q/K RMSNorm per head, then rotary positions and grouped attention, then residual/feed-forward processing. The [1.7B Base config](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/blob/main/config.json) uses 16 query/8 KV heads of width128, hidden2048 and FFN6144 for 28 talker layers. Its multimodal interleaving of phase channels is **not** the scalar adjacent-pair rotation convention called Interleaved below: the caller must supply final model-specific phase tables. Model-specific config/position derivation, full dimensions and numerics remain open.
+
+## Explicit geometry and weights
+
+`GroupedBlockGeometry` declares hidden H, query heads A, KV heads G, shared head width D, feed-forward F, rotary prefix width R and layout, and RMS epsilon. Require A divisible by G; 1..128 heads, D>=2, H/F/D<=4096, A*D<=4096, even 2<=R<=D, layout SplitHalf or Interleaved, epsilon 1e-12..1. Per-call token rows N<=4096, prior rows P>=0, combined C=P+N<=65536. These scalar reference caps intentionally cannot run the full 6144-FFN talker nor production-sized weights. No arbitrary mask, sliding window, bias, sampling, GPU, quantization, tokenizer or audio model.
+
+Input [N,H], prior K and V each [P,G,D] flattened token-major, phases cos and sin each [N,R/2]. Caller owns all inputs and must keep them immutable during the call. Use exact prior rotated keys and unrotated values for the same layer/sequence and the matching next absolute position phases; this profile cannot establish model/sequence identity. At P=0 prior inputs are empty.
+
+Weights are explicit binary64 lists: pre/post hidden norm [H], Q/K head norm [D] shared across corresponding heads, Q [A*D,H], K and V [G*D,H], O [H,A*D], gate/up [F,H], down [H,F]. No bias or tied matrices implied. Real operations: input norm, three Dense projections, per-head Q/K RMS normalization and caller-supplied partial rotary, bounded grouped causal attention with prior/current cache, output Dense/residual, post norm, gate/up/SwiGLU/down/residual. Phases must be finite, unit-range and near-unit (squared norm 0.999999..1.000001). Values bounded ±10^12 per existing scalar reference, explicit NaN refusal.
+
+On success returns fresh hidden output [N,H] plus fresh copied combined K/V [C,G,D] and CacheRows=C. Never mutates/reuses prior list storage; failed steps expose zero dimensions and three empty lists, including late feed-forward errors. This is functional append/reference dataflow, not yet paged or in-place KV lifecycle, cache eviction, identity epochs, session manager or allocation-optimal large-context serving. Old caller caches remain owned by their caller.
+
+## Exact conservative limits
+
+Let Q=A*D, K=G*D, P=prior rows, C=P+N. W=2H+2HQ+2HK+2D+3HF weights. The conservative logical count:
+`W+7NH+3NQ+3NK+2PK+2CK+3NF+C+2N(R/2)`
+counts caller weights/input/phases/prior cache, every retained projected/normalized/rotated/attention/FFN/residual list and copied combined cache plus one score row; 1,048,576 logical elements max, not RSS. Head normalization and rotary reuse the same explicit phase table rather than replicating per head. The exact Dense and attention multiply-add term count is
+`N(2HQ+2HK+3HF)+(NP+N(N+1)/2)A(2D)`
+max 16,777,216. Other normalization, exponent/phase/scans/copies are bounded by dimensions and are not counted as multiply-add terms. Preflight geometry, logical/work count, all weights/input extents, phases and past finite values. Later stage finite refusal remains atomic.
+
+## Evidence
+
+Synthetic two-token block H=2, A=2, G=1, D=F=2, distinct head projections/norm scales/explicit phase rotation. Independent expected output rows [2.1115583871558394,4.902930091412513] and [5.854050432421202,-0.34703859632514017] plus exact rotated K/V numerical checks. Full logical/work134/96; first-step89/44 and second-step98/52, incremental output and cache suffix/prefix parity, parent lists remain unchanged, budget-minus-one refusals. Wrong prior extent/value, invalid phase/weights, and late numeric FFN error return no partial cache. Actual official Wang1.1.0 macOS ARM64 CWANG=0 strict 38 functions/5 modules/zero ownership diagnostics; all three selected direct synthetic cases passed Source VM/WBC/native 3/3 each, zero unsupported. One new local package-entry fixture passed Source VM/WBC/native 1/1 each; strict package root 247 functions/19 modules and entry 256/20, zero diagnostics. Distinct one-token query4/KV2 case checks independent grouped cache/output and 135-element/76-term budget (134 refusal); no imported model weights, actual Qwen model, generated audio, remote installation or other-platform claim.

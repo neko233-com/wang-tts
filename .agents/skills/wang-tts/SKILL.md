@@ -59,6 +59,8 @@ Use `RunDecoderStack` with explicit typed caller-owned geometry and ordered laye
 
 Use `RunReferenceCheckpoint` for the closed `DecoderReference1` tiny complete bytes profile. Require independent trusted SHA256(lowercase ASCII hex of exact bytes) expected identities, strict named shape/dtype and cumulative graph budgets. No range-file I/O/model downloads, no upstream checkpoint/tokenizer/GQA/voice compatibility; do not pass arbitrary real weights or assume identities prove consent/licensing. Read docs/DecoderReference.md and retain affected tiny witnesses.
 
+Use `RunGroupedTransformerBlock` with explicit typed weights/geometry and caller-owned prior-layer rotated K and unrotated V; returned cache lists are fresh, failure empty. Keep full shape/phase/logical/term bounds and independently bind model/layer/sequence/absolute position identity. Qwen talker MRoPE phase-channel interleave is not adjacent-pair vector interleave; do not assert upstream model compatibility or production cache/voice performance. See docs/GroupedTransformerBlock.md.
+
 For future real local Qwen-style author-once character conditioning and independent quality acceptance, read PLAN's original Mandarin fixture/variant-capability/invalidation/weight-license section. Do not treat reusable reference metadata as actual voice synthesis or consent, and never let the generator grade its own correctness.
 
 ## Agent CLI planning workflow

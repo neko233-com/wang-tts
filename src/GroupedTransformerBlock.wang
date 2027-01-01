@@ -1,0 +1,168 @@
+// Bounded causal grouped block: per-head Q/K normalization, explicit RoPE,
+// fresh successive K/V rows, no model-specific position generation.
+import "./Tensor.wang" as Tensor;
+import "./Activation.wang" as Activation;
+import "./GroupedAttention.wang" as Attention;
+
+pub class GroupedBlockGeometry {
+    Hidden: int32;
+    QueryHeads: int32;
+    KeyValueHeads: int32;
+    HeadFeatures: int32;
+    FeedForward: int32;
+    RotaryFeatures: int32;
+    RotaryLayout: string;
+    Epsilon: float64;
+}
+pub class GroupedBlockWeights {
+    InputNormScale: List<float64>;
+    Query: List<float64>;
+    Key: List<float64>;
+    Value: List<float64>;
+    QueryNormScale: List<float64>;
+    KeyNormScale: List<float64>;
+    AttentionOutput: List<float64>;
+    PostNormScale: List<float64>;
+    Gate: List<float64>;
+    Up: List<float64>;
+    Down: List<float64>;
+}
+pub class GroupedBlockResult {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Hidden: int32;
+    CacheRows: int32;
+    Output: List<float64>;
+    KeyCache: List<float64>;
+    ValueCache: List<float64>;
+}
+fn Failure(code: string) -> GroupedBlockResult {
+    return new GroupedBlockResult { Ok:false, Code:code, Rows:0, Hidden:0, CacheRows:0, Output:List.New(), KeyCache:List.New(), ValueCache:List.New() };
+}
+fn TensorFailure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok:false, Code:code, Rows:0, Columns:0, Values:List.New() };
+}
+fn ValidValue(value: float64) -> bool {
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn ValidValues(values: List<float64>) -> bool {
+    for i in 0..values.Len() { if (!ValidValue(values.Get(i))) { return false; } }
+    return true;
+}
+fn UnitPhase(c: float64,s: float64) -> bool {
+    if (c != c || s != s) { return false; }
+    if (!(c >= -1.0 && c <= 1.0 && s >= -1.0 && s <= 1.0)) { return false; }
+    const norm=c*c+s*s;
+    return norm >= 0.999999 && norm <= 1.000001;
+}
+fn Residual(left: List<float64>,right: List<float64>,rows: int32,hidden: int32) -> Tensor.TensorResult {
+    const output: List<float64> = List.New();
+    for i in 0..(rows*hidden) {
+        const value=left.Get(i)+right.Get(i);
+        if (!ValidValue(value)) { return TensorFailure("ResidualValue"); }
+        output.Push(value);
+    }
+    return new Tensor.TensorResult { Ok:true, Code:"", Rows:rows, Columns:hidden, Values:output };
+}
+// Internal inputs have preflighted dimensions and already checked phases.
+// Normalize within each head (scale shared across heads), then rotate the
+// caller-selected even prefix. No materialized phase replication per head.
+fn NormalizeRotate(projected: List<float64>,scale: List<float64>,cosine: List<float64>,sine: List<float64>,rows: int32,heads: int32,g: GroupedBlockGeometry) -> Tensor.TensorResult {
+    if (!ValidValues(scale)) { return TensorFailure("InvalidScale"); }
+    const d=g.HeadFeatures; const r=g.RotaryFeatures; const half=r/2;
+    const output: List<float64> = List.New();
+    for row in 0..rows {
+        for head in 0..heads {
+            const base=(row*heads+head)*d;
+            var squares=0.0;
+            for column in 0..d {
+                const value=projected.Get(base+column);
+                squares += value*value;
+            }
+            const root=Math.Sqrt(squares/(d as float64)+g.Epsilon);
+            if (root != root || !(root>0.0)) { return TensorFailure("InvalidNorm"); }
+            for column in 0..d {
+                var value=0.0;
+                if (column < r) {
+                    var pair=column/2; var first=pair*2; var second=first+1;
+                    if (g.RotaryLayout == "SplitHalf") {
+                        pair=column%half; first=pair; second=pair+half;
+                    }
+                    const a=projected.Get(base+first)/root*scale.Get(first);
+                    const b=projected.Get(base+second)/root*scale.Get(second);
+                    if (!ValidValue(a) || !ValidValue(b)) { return TensorFailure("NormValue"); }
+                    const c=cosine.Get(row*half+pair); const s=sine.Get(row*half+pair);
+                    if (column == first) { value=a*c-b*s; } else { value=a*s+b*c; }
+                } else { value=projected.Get(base+column)/root*scale.Get(column); }
+                if (!ValidValue(value)) { return TensorFailure("OutputValue"); }
+                output.Push(value);
+            }
+        }
+    }
+    return new Tensor.TensorResult { Ok:true, Code:"", Rows:rows, Columns:heads*d, Values:output };
+}
+// Only caller-owned cache inputs; successful output returns newly allocated
+// combined K/V and hidden rows. Failure exposes no new or partial cache.
+pub fn RunGroupedBlock(input: List<float64>,weights: GroupedBlockWeights,priorKeys: List<float64>,priorValues: List<float64>,
+    pastRows: int32,cosine: List<float64>,sine: List<float64>,rows: int32,g: GroupedBlockGeometry,maxElements: int64,maxMultiplyAdds: int64) -> GroupedBlockResult {
+    if (rows<1 || rows>4096 || pastRows<0 || pastRows>65535 || pastRows+rows>65536 || g.Hidden<1 || g.Hidden>4096 ||
+        g.QueryHeads<1 || g.QueryHeads>128 || g.KeyValueHeads<1 || g.KeyValueHeads>g.QueryHeads || g.QueryHeads%g.KeyValueHeads!=0 ||
+        g.HeadFeatures<2 || g.HeadFeatures>4096 || g.QueryHeads*g.HeadFeatures>4096 || g.FeedForward<1 || g.FeedForward>4096 ||
+        g.RotaryFeatures<2 || g.RotaryFeatures>g.HeadFeatures || g.RotaryFeatures%2!=0 ||
+        (g.RotaryLayout!="Interleaved" && g.RotaryLayout!="SplitHalf") || g.Epsilon!=g.Epsilon ||
+        !(g.Epsilon>=0.000000000001 && g.Epsilon<=1.0) || maxElements<1 || maxElements>1048576 || maxMultiplyAdds<1 || maxMultiplyAdds>16777216) { return Failure("InvalidGeometryOrBudget"); }
+    const n=rows as int64; const p=pastRows as int64; const c=n+p; const h=g.Hidden as int64;
+    const d=g.HeadFeatures as int64; const q=g.QueryHeads as int64*d; const k=g.KeyValueHeads as int64*d;
+    const f=g.FeedForward as int64; const phases=n*(g.RotaryFeatures as int64/2);
+    const weightElements=2*h+2*h*q+2*h*k+2*d+3*h*f;
+    const aggregate=weightElements+7*n*h+3*n*q+3*n*k+2*p*k+2*c*k+3*n*f+c+2*phases;
+    if (aggregate>maxElements) { return Failure("ElementBudget"); }
+    const pairs=n*p+n*(n+1)/2;
+    const work=n*(2*h*q+2*h*k+3*h*f)+pairs*(g.QueryHeads as int64)*2*d;
+    if (work>maxMultiplyAdds) { return Failure("WorkBudget"); }
+    if (input.Len() as int64!=n*h || priorKeys.Len() as int64!=p*k || priorValues.Len() as int64!=p*k ||
+        cosine.Len() as int64!=phases || sine.Len() as int64!=phases) { return Failure("InvalidInputExtent"); }
+    if (weights.InputNormScale.Len() as int64!=h || weights.PostNormScale.Len() as int64!=h ||
+        weights.Query.Len() as int64!=q*h || weights.Key.Len() as int64!=k*h || weights.Value.Len() as int64!=k*h ||
+        weights.QueryNormScale.Len() as int64!=d || weights.KeyNormScale.Len() as int64!=d || weights.AttentionOutput.Len() as int64!=h*q ||
+        weights.Gate.Len() as int64!=f*h || weights.Up.Len() as int64!=f*h || weights.Down.Len() as int64!=h*f) { return Failure("InvalidWeightExtent"); }
+    for i in 0..cosine.Len() { if (!UnitPhase(cosine.Get(i),sine.Get(i))) { return Failure("InvalidPhase"); } }
+    if (!ValidValues(priorKeys) || !ValidValues(priorValues)) { return Failure("InvalidPriorValue"); }
+    const noBias: List<float64> = List.New();
+    const norm=Tensor.RmsNorm(input,weights.InputNormScale,rows,g.Hidden,g.Epsilon,maxElements);
+    if (!norm.Ok) { return Failure("InputNorm:"+norm.Code); }
+    const query=Tensor.Dense(norm.Values,weights.Query,noBias,rows,g.Hidden,q as int32,maxElements,maxMultiplyAdds);
+    if (!query.Ok) { return Failure("Query:"+query.Code); }
+    const key=Tensor.Dense(norm.Values,weights.Key,noBias,rows,g.Hidden,k as int32,maxElements,maxMultiplyAdds);
+    if (!key.Ok) { return Failure("Key:"+key.Code); }
+    const value=Tensor.Dense(norm.Values,weights.Value,noBias,rows,g.Hidden,k as int32,maxElements,maxMultiplyAdds);
+    if (!value.Ok) { return Failure("Value:"+value.Code); }
+    const queryRotated=NormalizeRotate(query.Values,weights.QueryNormScale,cosine,sine,rows,g.QueryHeads,g);
+    if (!queryRotated.Ok) { return Failure("QueryHead:"+queryRotated.Code); }
+    const keyRotated=NormalizeRotate(key.Values,weights.KeyNormScale,cosine,sine,rows,g.KeyValueHeads,g);
+    if (!keyRotated.Ok) { return Failure("KeyHead:"+keyRotated.Code); }
+    const keyCache: List<float64> = List.New(); const valueCache: List<float64> = List.New();
+    for i in 0..priorKeys.Len() { keyCache.Push(priorKeys.Get(i)); valueCache.Push(priorValues.Get(i)); }
+    for i in 0..keyRotated.Values.Len() { keyCache.Push(keyRotated.Values.Get(i)); valueCache.Push(value.Values.Get(i)); }
+    const attention=Attention.AttendCache(queryRotated.Values,keyCache,valueCache,rows,(pastRows+rows),pastRows,g.QueryHeads,g.KeyValueHeads,g.HeadFeatures,g.HeadFeatures,true,maxElements,maxMultiplyAdds);
+    if (!attention.Ok) { return Failure("Attention:"+attention.Code); }
+    const projected=Tensor.Dense(attention.Values,weights.AttentionOutput,noBias,rows,q as int32,g.Hidden,maxElements,maxMultiplyAdds);
+    if (!projected.Ok) { return Failure("AttentionOutput:"+projected.Code); }
+    const residual1=Residual(input,projected.Values,rows,g.Hidden);
+    if (!residual1.Ok) { return Failure("AttentionResidual:"+residual1.Code); }
+    const norm2=Tensor.RmsNorm(residual1.Values,weights.PostNormScale,rows,g.Hidden,g.Epsilon,maxElements);
+    if (!norm2.Ok) { return Failure("PostNorm:"+norm2.Code); }
+    const gate=Tensor.Dense(norm2.Values,weights.Gate,noBias,rows,g.Hidden,g.FeedForward,maxElements,maxMultiplyAdds);
+    if (!gate.Ok) { return Failure("Gate:"+gate.Code); }
+    const up=Tensor.Dense(norm2.Values,weights.Up,noBias,rows,g.Hidden,g.FeedForward,maxElements,maxMultiplyAdds);
+    if (!up.Ok) { return Failure("Up:"+up.Code); }
+    const activated=Activation.SwiGlu(gate.Values,up.Values,rows,g.FeedForward,maxElements);
+    if (!activated.Ok) { return Failure("SwiGlu:"+activated.Code); }
+    const down=Tensor.Dense(activated.Values,weights.Down,noBias,rows,g.FeedForward,g.Hidden,maxElements,maxMultiplyAdds);
+    if (!down.Ok) { return Failure("Down:"+down.Code); }
+    const residual2=Residual(residual1.Values,down.Values,rows,g.Hidden);
+    if (!residual2.Ok) { return Failure("FeedForwardResidual:"+residual2.Code); }
+    return new GroupedBlockResult { Ok:true, Code:"", Rows:rows, Hidden:g.Hidden, CacheRows:pastRows+rows, Output:residual2.Values, KeyCache:keyCache, ValueCache:valueCache };
+}

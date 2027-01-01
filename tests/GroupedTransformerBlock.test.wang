@@ -1,0 +1,67 @@
+import "../src/GroupedTransformerBlock.wang" as Grouped;
+fn Pair(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+fn Matrix(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result=Pair(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Eight(a: float64,b: float64,c: float64,d: float64,e: float64,f: float64,g: float64,h: float64) -> List<float64> {
+    const result=Matrix(a,b,c,d); result.Push(e); result.Push(f); result.Push(g); result.Push(h); return result;
+}
+fn Identity() -> List<float64> { return Matrix(1.0,0.0,0.0,1.0); }
+fn One(a: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); return result; }
+fn Geometry() -> Grouped.GroupedBlockGeometry {
+    return new Grouped.GroupedBlockGeometry { Hidden:2, QueryHeads:2, KeyValueHeads:1, HeadFeatures:2, FeedForward:2, RotaryFeatures:2, RotaryLayout:"SplitHalf", Epsilon:0.5 };
+}
+fn Weights() -> Grouped.GroupedBlockWeights {
+    return new Grouped.GroupedBlockWeights {
+        InputNormScale:Pair(1.0,1.0), Query:Eight(1.0,0.0,0.0,1.0,0.0,1.0,-1.0,0.0), Key:Identity(), Value:Identity(),
+        QueryNormScale:Pair(1.0,0.5), KeyNormScale:Pair(0.5,1.0), AttentionOutput:Eight(1.0,0.0,0.5,0.0,0.0,1.0,0.0,0.5),
+        PostNormScale:Pair(1.0,1.0), Gate:Identity(), Up:Identity(), Down:Identity()
+    };
+}
+fn Close(value: float64,expected: float64) { Assert(value>expected-0.000000003 && value<expected+0.000000003); }
+fn Refused(result: Grouped.GroupedBlockResult,code: string) {
+    Assert(!result.Ok); AssertEq(result.Code,code); AssertEq(result.Rows,0); AssertEq(result.Hidden,0); AssertEq(result.CacheRows,0);
+    AssertEq(result.Output.Len(),0); AssertEq(result.KeyCache.Len(),0); AssertEq(result.ValueCache.Len(),0);
+}
+@Test
+fn FullGroupedBlockIndependentOracle() {
+    const empty: List<float64> = List.New();
+    const full=Grouped.RunGroupedBlock(Matrix(1.0,2.0,3.0,-1.0),Weights(),empty,empty,0,Pair(1.0,0.0),Pair(0.0,1.0),2,Geometry(),134,96);
+    Assert(full.Ok); AssertEq(full.Rows,2); AssertEq(full.Hidden,2); AssertEq(full.CacheRows,2);
+    AssertEq(full.Output.Len(),4); AssertEq(full.KeyCache.Len(),4); AssertEq(full.ValueCache.Len(),4);
+    Close(full.Output.Get(0),2.1115583871558394); Close(full.Output.Get(1),4.902930091412513);
+    Close(full.Output.Get(2),5.854050432421202); Close(full.Output.Get(3),-0.34703859632514017);
+    Close(full.KeyCache.Get(0),0.25); Close(full.KeyCache.Get(1),1.0);
+    Close(full.KeyCache.Get(2),0.35921060405354976); Close(full.KeyCache.Get(3),0.5388159060803247);
+    Close(full.ValueCache.Get(0),0.5773502691896258); Close(full.ValueCache.Get(1),1.1547005383792517);
+    Close(full.ValueCache.Get(2),1.2792042981336627); Close(full.ValueCache.Get(3),-0.42640143271122083);
+}
+@Test
+fn CachedStepParityAndOwnedAppend() {
+    const empty: List<float64> = List.New(); const w=Weights(); const g=Geometry();
+    const first=Grouped.RunGroupedBlock(Pair(1.0,2.0),w,empty,empty,0,One(1.0),One(0.0),1,g,89,44);
+    Assert(first.Ok); AssertEq(first.CacheRows,1);
+    const second=Grouped.RunGroupedBlock(Pair(3.0,-1.0),w,first.KeyCache,first.ValueCache,1,One(0.0),One(1.0),1,g,98,52);
+    Assert(second.Ok); AssertEq(second.CacheRows,2); AssertEq(first.KeyCache.Len(),2); AssertEq(first.ValueCache.Len(),2);
+    Close(first.Output.Get(0),2.1115583871558394); Close(first.Output.Get(1),4.902930091412513);
+    Close(second.Output.Get(0),5.854050432421202); Close(second.Output.Get(1),-0.34703859632514017);
+    Close(second.KeyCache.Get(0),first.KeyCache.Get(0)); Close(second.ValueCache.Get(1),first.ValueCache.Get(1));
+    Close(second.KeyCache.Get(2),0.35921060405354976); Close(second.ValueCache.Get(3),-0.42640143271122083);
+    Refused(Grouped.RunGroupedBlock(Pair(3.0,-1.0),w,first.KeyCache,first.ValueCache,1,One(0.0),One(1.0),1,g,97,52),"ElementBudget");
+    Refused(Grouped.RunGroupedBlock(Pair(3.0,-1.0),w,first.KeyCache,first.ValueCache,1,One(0.0),One(1.0),1,g,98,51),"WorkBudget");
+}
+@Test
+fn AtomicShapePhaseAndLateFailure() {
+    const empty: List<float64> = List.New();
+    const g=Geometry(); const w=Weights();
+    Refused(Grouped.RunGroupedBlock(Pair(1.0,2.0),w,empty,empty,1,One(1.0),One(0.0),1,g,98,52),"InvalidInputExtent");
+    Refused(Grouped.RunGroupedBlock(Pair(1.0,2.0),w,Pair(1000000000001.0,0.0),Pair(0.0,0.0),1,One(1.0),One(0.0),1,g,98,52),"InvalidPriorValue");
+    Refused(Grouped.RunGroupedBlock(Pair(1.0,2.0),w,empty,empty,0,One(0.2),One(0.2),1,g,89,44),"InvalidPhase");
+    const malformed=Weights(); malformed.KeyNormScale.Push(1.0);
+    Refused(Grouped.RunGroupedBlock(Pair(1.0,2.0),malformed,empty,empty,0,One(1.0),One(0.0),1,g,89,44),"InvalidWeightExtent");
+    const bad=Weights(); bad.Down.Set(0,1000000000001.0);
+    Refused(Grouped.RunGroupedBlock(Pair(1.0,2.0),bad,empty,empty,0,One(1.0),One(0.0),1,g,89,44),"Down:InvalidValue");
+    AssertEq(empty.Len(),0);
+}

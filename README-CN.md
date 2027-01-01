@@ -57,6 +57,8 @@
 
 `RunReferenceCheckpoint` 从调用方提供的有界完整 SafeTensors（≤256 KiB、1..8 层）、封闭 `DecoderReference1` 配置及独立可信的 SHA256(原始字节的小写十六进制 ASCII) 身份开始，严格名称/秩/形状、有界 F32/F16/BF16 数值解码与全图预算，实际输出有序 decoder logits。官方 Wang1.1.0 macOS ARM64 CWANG=0 直接严格145/12/0、4 个合成用例分别 Source VM/WBC/Native 各4/4（1,803 字节两层混合数据类型权重及拒绝控制）。另一个 1,008 字节 F16 单层双 token 本地公共入口样例分别通过 Source VM/WBC/Native 各1/1，包入口238函数/18模块、样例242/19，严格所有权零诊断；独立 logits 及135元素/76乘加项预算和75项拒绝。详见 [参考权重契约](docs/DecoderReference.md)。这是独立参考格式，不代表兼容实际模型、大文件范围读取、tokenizer 或语音推理，也未验收吞吐与其他平台。
 
+`RunGroupedTransformerBlock` 真正组合有界多头 GQA 模型数值层：每头 Q/K RMSNorm、共享显式 RoPE 相位、因果注意力、SwiGLU 残差，以及每次新分配的完整旋转 K/未旋转 V，实现调用方持有的增量缓存数值一致；不修改先前缓存，失败无部分结果。官方 Wang1.1.0 macOS ARM64 CWANG=0 直接严格38/5/0，3 个全量、增量及拒绝合成用例分别 VM/WBC/Native 各3/3。另一个单 token、4 查询头/2 KV 头本地公共入口样例分别通过 Source VM/WBC/Native 各1/1，包入口247函数/19模块、样例256/20，严格所有权零诊断；独立缓存及输出数值、135 元素/76 乘加预算及134元素拒绝。详见 [GQA 参考层](docs/GroupedTransformerBlock.md)。仅参考 Qwen 数值结构，不代表真实模型权重、完整维度、MRoPE 生成、缓存分页/会话身份、语音或性能验收。
+
 ## Agent 本地批量规划和客观 PCM 检查 CLI
 
 详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：

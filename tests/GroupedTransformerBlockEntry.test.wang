@@ -1,0 +1,45 @@
+import "../src/Lib.wang" as WangTts;
+import "../src/GroupedTransformerBlock.wang" as Grouped;
+fn Pair(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+fn Matrix(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result=Pair(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Identity() -> List<float64> { return Matrix(1.0,0.0,0.0,1.0); }
+fn One(a: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); return result; }
+fn Queries() -> List<float64> {
+    const result: List<float64> = List.New();
+    for i in 0..4 { result.Push(1.0); result.Push(0.0); result.Push(0.0); result.Push(1.0); }
+    return result;
+}
+fn Keys() -> List<float64> {
+    const result=Identity(); result.Push(0.0); result.Push(1.0); result.Push(1.0); result.Push(0.0); return result;
+}
+fn Project() -> List<float64> {
+    const result: List<float64> = List.New();
+    for i in 0..16 {
+        if (i==7 || i==14) { result.Push(1.0); } else { result.Push(0.0); }
+    }
+    return result;
+}
+fn Close(value: float64,expected: float64) { Assert(value>expected-0.000000003 && value<expected+0.000000003); }
+@Test
+fn GroupedTransformerPackageEntry() {
+    const g=new Grouped.GroupedBlockGeometry { Hidden:2, QueryHeads:4, KeyValueHeads:2, HeadFeatures:2, FeedForward:2, RotaryFeatures:2, RotaryLayout:"Interleaved", Epsilon:0.5 };
+    const w=new Grouped.GroupedBlockWeights {
+        InputNormScale:Pair(1.0,1.0), Query:Queries(), Key:Keys(), Value:Keys(), QueryNormScale:Pair(1.0,1.0), KeyNormScale:Pair(1.0,1.0),
+        AttentionOutput:Project(), PostNormScale:Pair(1.0,1.0), Gate:Matrix(0.0,0.0,0.0,0.0), Up:Identity(), Down:Identity()
+    };
+    const empty: List<float64> = List.New();
+    const result=WangTts.RunGroupedTransformerBlock(Pair(3.0,4.0),w,empty,empty,0,One(0.0),One(1.0),1,g,135,76);
+    Assert(result.Ok); AssertEq(result.Rows,1); AssertEq(result.Hidden,2); AssertEq(result.CacheRows,1);
+    AssertEq(result.KeyCache.Len(),4); AssertEq(result.ValueCache.Len(),4); AssertEq(empty.Len(),0);
+    Close(result.Output.Get(0),3.8320502943378437); Close(result.Output.Get(1),5.109400392450458);
+    Close(result.KeyCache.Get(0),-0.917662935482247); Close(result.KeyCache.Get(1),0.6882472016116852);
+    Close(result.KeyCache.Get(2),-0.6882472016116852); Close(result.KeyCache.Get(3),0.917662935482247);
+    Close(result.ValueCache.Get(0),0.8320502943378437); Close(result.ValueCache.Get(1),1.1094003924504583);
+    Close(result.ValueCache.Get(2),1.1094003924504583); Close(result.ValueCache.Get(3),0.8320502943378437);
+    const denied=WangTts.RunGroupedTransformerBlock(Pair(3.0,4.0),w,empty,empty,0,One(0.0),One(1.0),1,g,134,76);
+    AssertEq(denied.Code,"ElementBudget"); AssertEq(denied.Output.Len(),0); AssertEq(denied.KeyCache.Len(),0);
+}
