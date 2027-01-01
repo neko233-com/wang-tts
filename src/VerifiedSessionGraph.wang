@@ -1,0 +1,270 @@
+// Small scaled talker/predictor graph adapter; owns one verified model session.
+// Existing numerical operators are reused; full tiny tensors only, no model claim.
+import "./VerifiedModelSession.wang" as Session;
+import "./GroupedTransformerBlock.wang" as Block;
+import "./VerifiedGroupedStack.wang" as Stack;
+import "./Tensor.wang" as Tensor;
+import "./QwenTalkerFirstCodec.wang" as First;
+import "./QwenPredictorStep.wang" as Predictor;
+import "./MultimodalRotaryPhase.wang" as Rope;
+pub class GraphTensor {
+    Shard: string;
+    Role: string;
+    Name: string;
+    Dtype: string;
+}
+pub class GraphLayer {
+    Tensors: List<GraphTensor>;
+}
+pub class GraphStack {
+    Role: string;
+    Layers: List<GraphLayer>;
+    FinalNorm: GraphTensor;
+    Head: GraphTensor;
+}
+pub class GraphBudget {
+    MaxLayerElements: int64;
+    MaxLayerWork: int64;
+    MaxRetainedElements: int64;
+    MaxTotalWork: int64;
+    MaxPhaseElements: int64;
+}
+class LoadedLayer {
+    Ok: bool;
+    Code: string;
+    Weights: Block.GroupedBlockWeights;
+}
+fn EmptyWeights()->Block.GroupedBlockWeights {
+    return new Block.GroupedBlockWeights { InputNormScale:List.New(), Query:List.New(), Key:List.New(), Value:List.New(),
+        QueryNormScale:List.New(), KeyNormScale:List.New(), AttentionOutput:List.New(), PostNormScale:List.New(),
+        Gate:List.New(), Up:List.New(), Down:List.New() };
+}
+fn LoadFailure(code:string)->LoadedLayer { return new LoadedLayer { Ok:false, Code:code, Weights:EmptyWeights() }; }
+fn StackFailure(code:string)->Stack.VerifiedStackResult {
+    return new Stack.VerifiedStackResult { Ok:false, Code:code, Rows:0, Hidden:0, Vocabulary:0, CacheRows:0,
+        Normalized:List.New(), Logits:List.New(), Caches:List.New() };
+}
+fn FirstFailure(code:string)->First.FirstCodecScores {
+    return new First.FirstCodecScores { Ok:false, Code:code, Rows:0, Hidden:0, Ids:List.New(), Scores:List.New(), LastHidden:List.New(), Caches:List.New() };
+}
+fn PredictorFailure(code:string)->Predictor.PredictorStepScores {
+    return new Predictor.PredictorStepScores { Ok:false, Code:code, Finished:false, Group:0, CacheRows:0, Scores:List.New(), Caches:List.New() };
+}
+fn Finite(values:List<float64>)->bool {
+    for i in 0..values.Len() {
+        const v=values.Get(i); if (v!=v || !(v>=-1000000000000.0 && v<=1000000000000.0)) { return false; }
+    }
+    return true;
+}
+fn Geometry(g:Block.GroupedBlockGeometry,rows:int32,past:int32,vocabulary:int32)->bool {
+    if (rows<1 || rows>4096 || past<0 || past>65535 || rows+past>65536 ||
+        g.Hidden<1 || g.Hidden>4096 || g.QueryHeads<1 || g.QueryHeads>128 || g.KeyValueHeads<1 || g.KeyValueHeads>g.QueryHeads ||
+        g.QueryHeads%g.KeyValueHeads!=0) { return false; }
+    if (g.HeadFeatures<2 || g.HeadFeatures>4096 || g.QueryHeads*g.HeadFeatures>4096 || g.FeedForward<1 || g.FeedForward>4096 ||
+        g.RotaryFeatures<2 || g.RotaryFeatures>g.HeadFeatures || g.RotaryFeatures%2!=0 || g.RotaryLayout!="SplitHalf") { return false; }
+    return g.Epsilon==g.Epsilon && g.Epsilon>=0.000000000001 && g.Epsilon<=1.0 && vocabulary>=1 && vocabulary<=4096;
+}
+fn Budget(b:GraphBudget)->bool {
+    return b.MaxLayerElements>=1 && b.MaxLayerElements<=1048576 && b.MaxLayerWork>=1 && b.MaxLayerWork<=16777216 &&
+        b.MaxRetainedElements>=1 && b.MaxRetainedElements<=16777216 && b.MaxTotalWork>=1 && b.MaxTotalWork<=536870912 &&
+        b.MaxPhaseElements>=1 && b.MaxPhaseElements<=1048576;
+}
+fn SameTensor(a:GraphTensor,b:GraphTensor)->bool {
+    return a.Shard==b.Shard && a.Role==b.Role && a.Name==b.Name;
+}
+fn ExpectedRows(index:int32,g:Block.GroupedBlockGeometry)->int32 {
+    if (index==0 || index==7 || index==6 || index==10) { return g.Hidden; }
+    if (index==1) { return g.QueryHeads*g.HeadFeatures; }
+    if (index==2 || index==3) { return g.KeyValueHeads*g.HeadFeatures; }
+    if (index==4 || index==5) { return g.HeadFeatures; }
+    return g.FeedForward;
+}
+fn ExpectedFeatures(index:int32,g:Block.GroupedBlockGeometry)->int32 {
+    if (index==0 || index==4 || index==5 || index==7) { return 0; }
+    if (index==6) { return g.QueryHeads*g.HeadFeatures; }
+    if (index==10) { return g.FeedForward; }
+    return g.Hidden;
+}
+pub class VerifiedGraphSession {
+    private Inner: Session.VerifiedModelSession;
+    pub fn IsActive()->bool { return self.Inner.IsActive(); }
+    pub fn StatusCode()->string { return self.Inner.StatusCode(); }
+    pub fn ReadCallCount()->int64 { return self.Inner.ReadCallCount(); }
+    pub fn ExactReadByteCount()->int64 { return self.Inner.ExactReadByteCount(); }
+    pub fn HeaderParseCount()->int32 { return self.Inner.HeaderParseCount(); }
+    pub fn DecodeCount()->int32 { return self.Inner.DecodeCount(); }
+    pub fn CacheHitCount()->int64 { return self.Inner.CacheHitCount(); }
+    pub fn CachedElementCount()->int32 { return self.Inner.CachedElementCount(); }
+    pub fn ClosedHandleCount()->int32 { return self.Inner.ClosedHandleCount(); }
+    pub fn Close()->bool { return self.Inner.Close(); }
+    fn Admits(t:GraphTensor,role:string,rows:int32,features:int32)->bool {
+        if (t.Role!=role) { return false; }
+        if (features==0) { return self.Inner.AdmitsVector(t.Shard,t.Role,t.Name,t.Dtype,rows); }
+        return self.Inner.AdmitsMatrixRows(t.Shard,t.Role,t.Name,t.Dtype,rows as int64,features,0,rows);
+    }
+    fn ValidateBindings(file:GraphStack,g:Block.GroupedBlockGeometry,vocabulary:int32)->string {
+        if (file.Layers.Len()<1 || file.Layers.Len()>32 || (file.Role!="Talker" && file.Role!="Predictor") ||
+            SameTensor(file.FinalNorm,file.Head)) { return "InvalidGraphBinding"; }
+        if (!self.Admits(file.FinalNorm,file.Role,g.Hidden,0) || !self.Admits(file.Head,file.Role,vocabulary,g.Hidden)) { return "FinalShapeOrRole"; }
+        for i in 0..file.Layers.Len() {
+            const layer=file.Layers.Get(i);
+            if (layer.Tensors.Len()!=11) { return "LayerTensorCount"; }
+            for j in 0..11 {
+                const t=layer.Tensors.Get(j);
+                if (!self.Admits(t,file.Role,ExpectedRows(j,g),ExpectedFeatures(j,g))) { return "LayerShapeOrRole:"+ToString(i)+":"+ToString(j); }
+                for k in 0..j { if (SameTensor(t,layer.Tensors.Get(k))) { return "DuplicateLayerTensor"; } }
+            }
+        }
+        return "";
+    }
+    // All graphs preflight shape, caches, phases, operations and logical
+    // retention. Cache budget is reserved conservatively even if cold.
+    fn ValidatePlan(file:GraphStack,prior:List<Stack.VerifiedStackCache>,past:int32,cosine:List<float64>,sine:List<float64>,
+        rows:int32,g:Block.GroupedBlockGeometry,vocabulary:int32,b:GraphBudget,extra:int64)->string {
+        if (!self.Inner.IsActive() || !Geometry(g,rows,past,vocabulary) || !Budget(b) || extra<0 || extra>b.MaxRetainedElements) { return "InvalidGraphGeometryOrBudget"; }
+        const binding=self.ValidateBindings(file,g,vocabulary); if (binding!="") { return binding; }
+        const depth=file.Layers.Len() as int64; const n=rows as int64; const p=past as int64; const h=g.Hidden as int64;
+        const d=g.HeadFeatures as int64; const q=g.QueryHeads as int64*d; const k=g.KeyValueHeads as int64*d;
+        const f=g.FeedForward as int64; const c=n+p; const v=vocabulary as int64; const phases=n*(g.RotaryFeatures as int64/2);
+        if (prior.Len() as int64!=depth || cosine.Len() as int64!=phases || sine.Len() as int64!=phases) { return "GraphExtent"; }
+        for i in 0..prior.Len() {
+            const cache=prior.Get(i);
+            if (cache.Keys.Len() as int64!=p*k || cache.Values.Len() as int64!=p*k || !Finite(cache.Keys) || !Finite(cache.Values)) { return "GraphCache"; }
+        }
+        for i in 0..cosine.Len() {
+            const x=cosine.Get(i); const y=sine.Get(i);
+            if (x!=x || y!=y || !(x>=-1.0 && x<=1.0 && y>=-1.0 && y<=1.0)) { return "GraphPhase"; }
+            const norm=x*x+y*y; if (!(norm>=0.999999 && norm<=1.000001)) { return "GraphPhase"; }
+        }
+        const weight=2*h+2*h*q+2*h*k+2*d+3*h*f;
+        const active=weight+7*n*h+3*n*q+3*n*k+2*p*k+2*c*k+3*n*f+c+2*phases;
+        const headActive=h+h*v+2*n*h+n*v;
+        if (active>b.MaxLayerElements || headActive>b.MaxLayerElements) { return "GraphLayerElements"; }
+        const retained=self.Inner.CacheElementLimit() as int64+b.MaxLayerElements+weight+headActive+depth*(2*p*k+2*c*k+n*h)+4*n*h+2*n*v+2*phases+extra;
+        if (retained>b.MaxRetainedElements) { return "GraphRetainedElements"; }
+        const work=n*(2*h*q+2*h*k+3*h*f)+(n*p+n*(n+1)/2)*g.QueryHeads as int64*2*d;
+        const headWork=n*h*v;
+        if (work>b.MaxLayerWork || headWork>b.MaxLayerWork || depth*work+headWork>b.MaxTotalWork) { return "GraphWork"; }
+        return "";
+    }
+    fn Read(t:GraphTensor,rows:int32,features:int32)->Session.ModelRangeResult {
+        if (features==0) { return self.Inner.FetchVector(t.Shard,t.Role,t.Name,t.Dtype,rows); }
+        return self.Inner.FetchMatrixRows(t.Shard,t.Role,t.Name,t.Dtype,rows as int64,features,0,rows);
+    }
+    fn LoadLayer(layer:GraphLayer,g:Block.GroupedBlockGeometry)->LoadedLayer {
+        const a=self.Read(layer.Tensors.Get(0),g.Hidden,0); if (!a.Ok) { return LoadFailure("InputNorm:"+a.Code); }
+        const b=self.Read(layer.Tensors.Get(1),g.QueryHeads*g.HeadFeatures,g.Hidden); if (!b.Ok) { return LoadFailure("Query:"+b.Code); }
+        const c=self.Read(layer.Tensors.Get(2),g.KeyValueHeads*g.HeadFeatures,g.Hidden); if (!c.Ok) { return LoadFailure("Key:"+c.Code); }
+        const d=self.Read(layer.Tensors.Get(3),g.KeyValueHeads*g.HeadFeatures,g.Hidden); if (!d.Ok) { return LoadFailure("Value:"+d.Code); }
+        const e=self.Read(layer.Tensors.Get(4),g.HeadFeatures,0); if (!e.Ok) { return LoadFailure("QueryNorm:"+e.Code); }
+        const f=self.Read(layer.Tensors.Get(5),g.HeadFeatures,0); if (!f.Ok) { return LoadFailure("KeyNorm:"+f.Code); }
+        const o=self.Read(layer.Tensors.Get(6),g.Hidden,g.QueryHeads*g.HeadFeatures); if (!o.Ok) { return LoadFailure("Output:"+o.Code); }
+        const n=self.Read(layer.Tensors.Get(7),g.Hidden,0); if (!n.Ok) { return LoadFailure("PostNorm:"+n.Code); }
+        const gate=self.Read(layer.Tensors.Get(8),g.FeedForward,g.Hidden); if (!gate.Ok) { return LoadFailure("Gate:"+gate.Code); }
+        const up=self.Read(layer.Tensors.Get(9),g.FeedForward,g.Hidden); if (!up.Ok) { return LoadFailure("Up:"+up.Code); }
+        const down=self.Read(layer.Tensors.Get(10),g.Hidden,g.FeedForward); if (!down.Ok) { return LoadFailure("Down:"+down.Code); }
+        return new LoadedLayer { Ok:true, Code:"", Weights:new Block.GroupedBlockWeights {
+            InputNormScale:a.Values, Query:b.Values, Key:c.Values, Value:d.Values, QueryNormScale:e.Values,
+            KeyNormScale:f.Values, AttentionOutput:o.Values, PostNormScale:n.Values, Gate:gate.Values, Up:up.Values, Down:down.Values } };
+    }
+    fn RunStack(input:List<float64>,file:GraphStack,prior:List<Stack.VerifiedStackCache>,past:int32,cosine:List<float64>,sine:List<float64>,
+        rows:int32,g:Block.GroupedBlockGeometry,vocabulary:int32,b:GraphBudget,extra:int64)->Stack.VerifiedStackResult {
+        const error=self.ValidatePlan(file,prior,past,cosine,sine,rows,g,vocabulary,b,extra);
+        if (error!="") { return StackFailure(error); }
+        if (input.Len() as int64!=rows as int64*g.Hidden as int64 || !Finite(input)) { return StackFailure("GraphInput"); }
+        var current:List<float64> = List.New();
+        for i in 0..input.Len() { current.Push(input.Get(i)); }
+        const caches:List<Stack.VerifiedStackCache> = List.New();
+        for i in 0..file.Layers.Len() {
+            const weights=self.LoadLayer(file.Layers.Get(i),g);
+            if (!weights.Ok) { return StackFailure("LayerWeight:"+ToString(i)+":"+weights.Code); }
+            const cache=prior.Get(i);
+            const result=Block.RunGroupedBlock(current,weights.Weights,cache.Keys,cache.Values,past,cosine,sine,rows,g,b.MaxLayerElements,b.MaxLayerWork);
+            if (!result.Ok) { return StackFailure("Layer:"+ToString(i)+":"+result.Code); }
+            current=result.Output;
+            caches.Push(new Stack.VerifiedStackCache { Keys:result.KeyCache, Values:result.ValueCache });
+        }
+        const scale=self.Read(file.FinalNorm,g.Hidden,0); if (!scale.Ok) { return StackFailure("FinalNormWeight:"+scale.Code); }
+        const norm=Tensor.RmsNorm(current,scale.Values,rows,g.Hidden,g.Epsilon,b.MaxLayerElements);
+        if (!norm.Ok) { return StackFailure("FinalNorm:"+norm.Code); }
+        const head=self.Read(file.Head,vocabulary,g.Hidden); if (!head.Ok) { return StackFailure("HeadWeight:"+head.Code); }
+        const bias:List<float64> = List.New();
+        const logits=Tensor.Dense(norm.Values,head.Values,bias,rows,g.Hidden,vocabulary,b.MaxLayerElements,b.MaxLayerWork);
+        if (!logits.Ok) { return StackFailure("Head:"+logits.Code); }
+        return new Stack.VerifiedStackResult { Ok:true, Code:"", Rows:rows, Hidden:g.Hidden, Vocabulary:vocabulary, CacheRows:past+rows,
+            Normalized:norm.Values, Logits:logits.Values, Caches:caches };
+    }
+    // Caller supplies already composed numeric prefill. Existing first-code
+    // mask/axis/phase math is reused; no tokenization or sampler.
+    pub fn RunFirstCodec(input:List<float64>,rows:int32,file:GraphStack,g:Block.GroupedBlockGeometry,phases:First.TalkerPhaseGeometry,
+        vocabulary:int32,ordinary:int32,eos:int32,b:GraphBudget)->First.FirstCodecScores {
+        if (!self.Inner.IsActive() || file.Role!="Talker" || !Geometry(g,rows,0,vocabulary) || !Budget(b) || rows>32768 ||
+            ordinary<1 || ordinary>=vocabulary || eos<ordinary || eos>=vocabulary || input.Len() as int64!=rows as int64*g.Hidden as int64 ||
+            !Finite(input) || file.Layers.Len()<1 || file.Layers.Len()>32) { return FirstFailure("InvalidFirstCodec"); }
+        const phaseRoom=b.MaxRetainedElements-self.Inner.CacheElementLimit() as int64-input.Len() as int64;
+        const phaseNeed=3*rows as int64+g.RotaryFeatures as int64/2+rows as int64*g.RotaryFeatures as int64;
+        if (phaseNeed>phaseRoom) { return FirstFailure("Stack:GraphRetainedElements"); }
+        var phaseCap=b.MaxPhaseElements; if (phaseCap>phaseRoom) { phaseCap=phaseRoom; }
+        const positions=First.BuildUnpaddedTalkerAxes(rows,0,32768);
+        const phase=Rope.BuildDefaultMultimodalPhases(positions,rows,g.RotaryFeatures,phases.Theta,phases.Temporal,phases.Height,phases.Width,true,phaseCap);
+        if (!phase.Ok) { return FirstFailure("Phases:"+phase.Code); }
+        const prior:List<Stack.VerifiedStackCache> = List.New();
+        for i in 0..file.Layers.Len() { prior.Push(new Stack.VerifiedStackCache { Keys:List.New(), Values:List.New() }); }
+        const extra=3*rows as int64+2*(ordinary as int64+1)+g.Hidden as int64;
+        const result=self.RunStack(input,file,prior,0,phase.Cosine,phase.Sine,rows,g,vocabulary,b,extra);
+        if (!result.Ok) { return FirstFailure("Stack:"+result.Code); }
+        const chosen=First.SelectFirstCodecScores(result.Logits,result.Normalized,rows,g.Hidden,vocabulary,ordinary,eos,b.MaxRetainedElements);
+        if (!chosen.Ok) { return FirstFailure(chosen.Code); }
+        return new First.FirstCodecScores { Ok:true, Code:"", Rows:rows, Hidden:g.Hidden, Ids:chosen.Ids, Scores:chosen.Scores,
+            LastHidden:chosen.LastHidden, Caches:result.Caches };
+    }
+    // Group zero selects from Talker embedding, subsequent from Predictor.
+    // EOS branch returns before any file read or binding/graph evaluation.
+    pub fn RunPredictorStep(group:int32,selected:int64,last:List<float64>,embedding:GraphTensor,tableRows:int64,file:GraphStack,
+        prior:List<Stack.VerifiedStackCache>,g:Block.GroupedBlockGeometry,ordinary:int32,eos:int64,b:GraphBudget)->Predictor.PredictorStepScores {
+        if (!Budget(b) || group<0 || group>14 || ordinary<1 || ordinary>65536 || eos<ordinary as int64 || eos>65535 ||
+            g.Hidden<1 || g.Hidden>4096 || selected<0 || (group==0 && last.Len()!=g.Hidden) ||
+            (group>0 && last.Len()!=0) || !Finite(last)) { return PredictorFailure("InvalidStep"); }
+        if (group==0 && selected==eos) {
+            const none:List<float64> = List.New();
+            const done=Predictor.ComposePredictorStep(group,selected,ordinary,eos,g.Hidden,last,none,b.MaxRetainedElements);
+            if (!done.Ok) { return PredictorFailure(done.Code); }
+            return new Predictor.PredictorStepScores { Ok:true, Code:"", Finished:true, Group:0, CacheRows:0, Scores:List.New(), Caches:List.New() };
+        }
+        var role="Predictor"; var rows=1; var past=group+1;
+        if (group==0) { role="Talker"; rows=2; past=0; }
+        if (!self.Inner.IsActive() || file.Role!="Predictor" || embedding.Role!=role || selected>=ordinary as int64 || selected>=tableRows ||
+            !Geometry(g,rows,past,ordinary) || !self.Inner.AdmitsMatrixRows(embedding.Shard,embedding.Role,embedding.Name,embedding.Dtype,tableRows,g.Hidden,selected,1)) { return PredictorFailure("EmbeddingShapeOrRole"); }
+        if (file.Layers.Len()<1 || file.Layers.Len()>32 || prior.Len()!=file.Layers.Len()) { return PredictorFailure("GraphCache"); }
+        const cacheExtent=past as int64*g.KeyValueHeads as int64*g.HeadFeatures as int64;
+        for i in 0..prior.Len() {
+            const c=prior.Get(i);
+            if (c.Keys.Len() as int64!=cacheExtent || c.Values.Len() as int64!=cacheExtent) { return PredictorFailure("GraphCache"); }
+        }
+        const phaseRoom=b.MaxRetainedElements-self.Inner.CacheElementLimit() as int64-last.Len() as int64-2*cacheExtent*prior.Len() as int64;
+        const phaseNeed=3*rows as int64+g.RotaryFeatures as int64/2+rows as int64*g.RotaryFeatures as int64;
+        if (phaseNeed>phaseRoom) { return PredictorFailure("Stack:GraphRetainedElements"); }
+        var phaseCap=b.MaxPhaseElements; if (phaseCap>phaseRoom) { phaseCap=phaseRoom; }
+        const positions=First.BuildUnpaddedTalkerAxes(rows,past,65536);
+        const phase=Rope.BuildDefaultMultimodalPhases(positions,rows,g.RotaryFeatures,1000000.0,g.RotaryFeatures/2,0,0,false,phaseCap);
+        if (!phase.Ok) { return PredictorFailure("Phases:"+phase.Code); }
+        const extra=2*rows as int64*g.Hidden as int64+3*rows as int64+ordinary as int64;
+        const plan=self.ValidatePlan(file,prior,past,phase.Cosine,phase.Sine,rows,g,ordinary,b,extra);
+        if (plan!="") { return PredictorFailure("Stack:"+plan); }
+        const chosen=self.Inner.FetchMatrixRows(embedding.Shard,embedding.Role,embedding.Name,embedding.Dtype,tableRows,g.Hidden,selected,1);
+        if (!chosen.Ok) { return PredictorFailure("Embedding:"+chosen.Code); }
+        const input=Predictor.ComposePredictorStep(group,selected,ordinary,eos,g.Hidden,last,chosen.Values,b.MaxRetainedElements);
+        if (!input.Ok || input.Finished) { return PredictorFailure(input.Code); }
+        const result=self.RunStack(input.Values,file,prior,input.PastRows,phase.Cosine,phase.Sine,input.Rows,g,ordinary,b,extra);
+        if (!result.Ok) { return PredictorFailure("Stack:"+result.Code); }
+        const scores=Predictor.SelectPredictorLastRow(result.Logits,input.Rows,ordinary);
+        if (!scores.Ok) { return PredictorFailure(scores.Code); }
+        return new Predictor.PredictorStepScores { Ok:true, Code:"", Finished:false, Group:group, CacheRows:result.CacheRows,
+            Scores:scores.Scores, Caches:result.Caches };
+    }
+}
+pub fn OpenGraphSession(shards:List<Session.ModelShardSpec>,ranges:List<Session.ModelRangeSpec>,maxHeaderBytes:int32,maxTensors:int32,
+    maxRangeBytes:int32,maxCacheElements:int32,maxReadCalls:int64,maxReadBytes:int64)->VerifiedGraphSession {
+    const inner=Session.OpenVerifiedModelSession(shards,ranges,maxHeaderBytes,maxTensors,maxRangeBytes,maxCacheElements,maxReadCalls,maxReadBytes);
+    return new VerifiedGraphSession { Inner:inner };
+}

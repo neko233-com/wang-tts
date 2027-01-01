@@ -1,0 +1,260 @@
+import FileSystem;
+import "../src/VerifiedModelSession.wang" as Session;
+import "../src/VerifiedSessionGraph.wang" as Graph;
+import "../src/GroupedTransformerBlock.wang" as Block;
+import "../src/VerifiedGroupedStack.wang" as Stack;
+import "../src/QwenTalkerFirstCodec.wang" as First;
+class Fixture { A:string; B:string; }
+fn Pair(a:float64,b:float64)->List<float64> { const result:List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn Near(a:float64,b:float64) { Assert(Math.Abs(a-b)<0.0000001); }
+fn Shape(a:int64,b:int64)->List<int64> { const shape:List<int64> = List.New(); shape.Push(a); if (b>0) { shape.Push(b); } return shape; }
+fn BytesFor(header:string,words:List<int64>)->bytes {
+    const h=header.AsBytes(); const result=Bytes.New(8+h.Len()+words.Len()*2);
+    var length=h.Len();
+    for i in 0..8 { result[i]=length%256; length/=256; }
+    for i in 0..h.Len() { result[i+8]=h[i]; }
+    for i in 0..words.Len() { result[8+h.Len()+i*2]=(words.Get(i)%256) as int32; result[9+h.Len()+i*2]=(words.Get(i)/256) as int32; }
+    return result;
+}
+fn ABytes()->bytes {
+    const words:List<int64> = List.New();
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(49024);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    return BytesFor(r#"{"n0":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},"q":{"dtype":"BF16","shape":[2,2],"data_offsets":[4,12]},"k":{"dtype":"BF16","shape":[2,2],"data_offsets":[12,20]},"v":{"dtype":"BF16","shape":[2,2],"data_offsets":[20,28]},"qn":{"dtype":"BF16","shape":[2],"data_offsets":[28,32]},"kn":{"dtype":"BF16","shape":[2],"data_offsets":[32,36]},"o":{"dtype":"BF16","shape":[2,2],"data_offsets":[36,44]},"n1":{"dtype":"BF16","shape":[2],"data_offsets":[44,48]},"g":{"dtype":"BF16","shape":[2,2],"data_offsets":[48,56]},"u":{"dtype":"BF16","shape":[2,2],"data_offsets":[56,64]},"d":{"dtype":"BF16","shape":[2,2],"data_offsets":[64,72]},"final":{"dtype":"BF16","shape":[2],"data_offsets":[72,76]},"head":{"dtype":"BF16","shape":[4,2],"data_offsets":[76,92]},"emb":{"dtype":"BF16","shape":[2,2],"data_offsets":[92,100]}}"#,words);
+}
+fn BBytes()->bytes {
+    const words:List<int64> = List.New();
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    words.Push(16256);
+    words.Push(0);
+    words.Push(0);
+    words.Push(16256);
+    return BytesFor(r#"{"n0":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},"q":{"dtype":"BF16","shape":[2,2],"data_offsets":[4,12]},"k":{"dtype":"BF16","shape":[2,2],"data_offsets":[12,20]},"v":{"dtype":"BF16","shape":[2,2],"data_offsets":[20,28]},"qn":{"dtype":"BF16","shape":[2],"data_offsets":[28,32]},"kn":{"dtype":"BF16","shape":[2],"data_offsets":[32,36]},"o":{"dtype":"BF16","shape":[2,2],"data_offsets":[36,44]},"n1":{"dtype":"BF16","shape":[2],"data_offsets":[44,48]},"g":{"dtype":"BF16","shape":[2,2],"data_offsets":[48,56]},"u":{"dtype":"BF16","shape":[2,2],"data_offsets":[56,64]},"d":{"dtype":"BF16","shape":[2,2],"data_offsets":[64,72]},"final":{"dtype":"BF16","shape":[2],"data_offsets":[72,76]},"head":{"dtype":"BF16","shape":[2,2],"data_offsets":[76,84]},"emb":{"dtype":"BF16","shape":[2,2],"data_offsets":[84,92]}}"#,words);
+}
+fn Save(path:string,data:bytes) { Assert(Json.AsBool(Json.Get(Sys.FsWriteByteBuf(path,data),"ok"))); }
+fn Make()->Fixture {
+    const folder=FileSystem.temp_dir("verified-graph-owned");
+    var root=FileSystem.root().Replace("\\","/"); if (!root.EndsWith("/")) { root+="/"; }
+    const owned=root+".wang-tmp/verified-graph-owned-";
+    Assert(folder.StartsWith(owned) && folder.Len()>owned.Len() && folder.Split("/").Len()==root.Split("/").Len()+1);
+    Assert(!folder.Contains("\\") && !folder.Contains("/../"));
+    const a=folder+"/Talker.bin"; const b=folder+"/Predictor.bin";
+    Assert(!FileSystem.exists(a)); Assert(!FileSystem.exists(b)); Save(a,ABytes()); Save(b,BBytes());
+    return new Fixture { A:a, B:b };
+}
+fn Shards(f:Fixture)->List<Session.ModelShardSpec> {
+    const result:List<Session.ModelShardSpec> = List.New();
+    result.Push(new Session.ModelShardSpec { Id:"t", Role:"Talker", Path:f.A, FileBytes:922, PrefixSha256:"f80459d96e6e4ef8c80936218b129c71e1a039a54338b376f5e11005e62c03af" });
+    result.Push(new Session.ModelShardSpec { Id:"p", Role:"Predictor", Path:f.B, FileBytes:913, PrefixSha256:"c1d72222266ae5f951a795fc87ceabde02e973e8d0ac7ac0611625ed4c91d007" });
+    return result;
+}
+fn Ranges()->List<Session.ModelRangeSpec> {
+    const result:List<Session.ModelRangeSpec> = List.New();
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"n0", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"q", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"k", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"v", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"qn", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"kn", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"o", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"n1", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"g", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"u", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"d", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"final", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"head", Dtype:"BF16", Shape:Shape(4,2), First:0, Count:8, Sha256:"3fb72c612da429e68935ed58496e1e2077d8dcb4cb0af02d8d7c4a997a200d13" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"emb", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:2, Sha256:"8a35e022834c66c1bb63cd3cfa093bc95c91f2d7d5f701535471005f0ef8a4d2" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"t", Role:"Talker", Tensor:"emb", Dtype:"BF16", Shape:Shape(2,2), First:2, Count:2, Sha256:"e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"n0", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"q", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"k", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"v", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"qn", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"kn", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"o", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"n1", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"g", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"u", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"d", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"final", Dtype:"BF16", Shape:Shape(2,0), First:0, Count:2, Sha256:"db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"head", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:4, Sha256:"83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"emb", Dtype:"BF16", Shape:Shape(2,2), First:0, Count:2, Sha256:"8a35e022834c66c1bb63cd3cfa093bc95c91f2d7d5f701535471005f0ef8a4d2" });
+    result.Push(new Session.ModelRangeSpec { ShardId:"p", Role:"Predictor", Tensor:"emb", Dtype:"BF16", Shape:Shape(2,2), First:2, Count:2, Sha256:"e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c" });
+    return result;
+}
+fn Ref(role:string,name:string)->Graph.GraphTensor {
+    var shard="p"; if (role=="Talker") { shard="t"; }
+    return new Graph.GraphTensor { Shard:shard, Role:role, Name:name, Dtype:"BF16" };
+}
+fn Plan(role:string,head:string)->Graph.GraphStack {
+    const tensors:List<Graph.GraphTensor> = List.New();
+    tensors.Push(Ref(role,"n0"));
+    tensors.Push(Ref(role,"q"));
+    tensors.Push(Ref(role,"k"));
+    tensors.Push(Ref(role,"v"));
+    tensors.Push(Ref(role,"qn"));
+    tensors.Push(Ref(role,"kn"));
+    tensors.Push(Ref(role,"o"));
+    tensors.Push(Ref(role,"n1"));
+    tensors.Push(Ref(role,"g"));
+    tensors.Push(Ref(role,"u"));
+    tensors.Push(Ref(role,"d"));
+    const layers:List<Graph.GraphLayer> = List.New(); layers.Push(new Graph.GraphLayer { Tensors:tensors });
+    return new Graph.GraphStack { Role:role, Layers:layers, FinalNorm:Ref(role,"final"), Head:Ref(role,head) };
+}
+fn G()->Block.GroupedBlockGeometry {
+    return new Block.GroupedBlockGeometry { Hidden:2, QueryHeads:1, KeyValueHeads:1, HeadFeatures:2, FeedForward:2,
+        RotaryFeatures:2, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+}
+fn Phase()->First.TalkerPhaseGeometry { return new First.TalkerPhaseGeometry { Theta:1000000.0, Temporal:1, Height:0, Width:0 }; }
+fn Budget()->Graph.GraphBudget {
+    return new Graph.GraphBudget { MaxLayerElements:512, MaxLayerWork:512, MaxRetainedElements:2048, MaxTotalWork:512, MaxPhaseElements:128 };
+}
+fn Empty()->List<Stack.VerifiedStackCache> {
+    const prior:List<Stack.VerifiedStackCache> = List.New(); prior.Push(new Stack.VerifiedStackCache { Keys:List.New(), Values:List.New() }); return prior;
+}
+fn Start(f:Fixture)->Graph.VerifiedGraphSession { return Graph.OpenGraphSession(Shards(f),Ranges(),4096,32,32,96,120,100000); }
+@Test
+fn SameSessionFirstCodecThenPredictorGroupsAndEos() {
+    const f=Make(); const s=Start(f); Assert(s.IsActive());
+    const first=s.RunFirstCodec(Pair(1.0,2.0),1,Plan("Talker","head"),G(),Phase(),4,2,3,Budget());
+    Assert(first.Ok); AssertEq(first.Ids.Get(0),0); AssertEq(first.Ids.Get(1),1); AssertEq(first.Ids.Get(2),3);
+    Near(first.Scores.Get(0),0.63245548456826); Near(first.Scores.Get(1),1.26491096913652); Near(first.Scores.Get(2),-0.63245548456826);
+    AssertEq(first.Caches.Get(0).Keys.Len(),2); Near(first.Caches.Get(0).Keys.Get(0),0.6324552158060206);
+    const eos=s.RunPredictorStep(0,3,first.LastHidden,Ref("Predictor","absent"),0,Plan("Predictor","absent"),Empty(),G(),2,3,Budget());
+    Assert(eos.Ok && eos.Finished); AssertEq(s.ReadCallCount(),30);
+    const zero=s.RunPredictorStep(0,0,first.LastHidden,Ref("Talker","emb"),2,Plan("Predictor","head"),Empty(),G(),2,3,Budget());
+    Assert(zero.Ok && !zero.Finished); AssertEq(zero.CacheRows,2); Near(zero.Scores.Get(0),1.3503870361463448); Near(zero.Scores.Get(1),0.4200642369184619);
+    AssertEq(zero.Caches.Get(0).Keys.Len(),4); Near(zero.Caches.Get(0).Keys.Get(2),0.7641024666882775); Near(zero.Caches.Get(0).Keys.Get(3),1.1900190840481883);
+    const none:List<float64> = List.New();
+    const one=s.RunPredictorStep(1,1,none,Ref("Predictor","emb"),2,Plan("Predictor","head"),zero.Caches,G(),2,3,Budget());
+    Assert(one.Ok && !one.Finished); AssertEq(one.CacheRows,3); Near(one.Scores.Get(0),0.08229385904093596); Near(one.Scores.Get(1),1.4118169058872778);
+    AssertEq(one.Caches.Get(0).Keys.Len(),6); AssertEq(one.Caches.Get(0).Values.Len(),6);
+    Near(one.Caches.Get(0).Keys.Get(4),-1.2859401102766557); Near(one.Caches.Get(0).Keys.Get(5),-0.5885202059230104);
+    Near(one.Caches.Get(0).Values.Get(4),0.0); Near(one.Caches.Get(0).Values.Get(5),1.4142121481616539);
+    AssertEq(zero.Caches.Get(0).Keys.Len(),4); // caller prior unchanged
+    AssertEq(s.ReadCallCount(),86); AssertEq(s.ExactReadByteCount(),35586); AssertEq(s.HeaderParseCount(),2);
+    AssertEq(s.DecodeCount(),28); AssertEq(s.CacheHitCount(),13); AssertEq(s.CachedElementCount(),92);
+    Assert(s.Close()); AssertEq(s.ClosedHandleCount(),2); AssertEq(s.CachedElementCount(),0);
+}
+@Test
+fn TransposedShapeRoleAndBudgetBeforeReads() {
+    const f=Make();
+    const low=Session.OpenVerifiedModelSession(Shards(f),Ranges(),4096,32,32,96,120,100000);
+    Assert(low.IsActive()); Assert(low.AdmitsMatrixRows("t","Talker","head","BF16",4,2,0,4));
+    Assert(!low.AdmitsMatrixRows("t","Talker","head","BF16",2,4,0,2));
+    AssertEq(low.FetchMatrixRows("t","Talker","head","BF16",2,4,0,2).Code,"ShapeOrRangeNotAdmitted");
+    AssertEq(low.FetchMatrixRows("t","Predictor","head","BF16",4,2,0,4).Code,"ShapeOrRangeNotAdmitted");
+    AssertEq(low.ReadCallCount(),4); Assert(low.Close());
+    const s=Start(f);
+    AssertEq(s.RunFirstCodec(Pair(1.0,2.0),1,Plan("Predictor","head"),G(),Phase(),4,2,3,Budget()).Code,"InvalidFirstCodec");
+    AssertEq(s.ReadCallCount(),4);
+    const wrong=s.RunFirstCodec(Pair(1.0,2.0),1,Plan("Talker","emb"),G(),Phase(),4,2,3,Budget());
+    AssertEq(wrong.Code,"Stack:FinalShapeOrRole"); AssertEq(wrong.Scores.Len(),0); AssertEq(s.ReadCallCount(),4);
+    const b=Budget(); b.MaxRetainedElements=100;
+    const cap=s.RunFirstCodec(Pair(1.0,2.0),1,Plan("Talker","head"),G(),Phase(),4,2,3,b);
+    AssertEq(cap.Code,"Stack:GraphRetainedElements"); AssertEq(s.ReadCallCount(),4);
+    Assert(s.Close()); AssertEq(s.ClosedHandleCount(),2);
+}
+@Test
+fn StaleCachedHeadAfterGraphWorkReturnsNoScoresOrCache() {
+    const f=Make(); const s=Start(f);
+    const first=s.RunFirstCodec(Pair(1.0,2.0),1,Plan("Talker","head"),G(),Phase(),4,2,3,Budget()); Assert(first.Ok);
+    const zero=s.RunPredictorStep(0,0,first.LastHidden,Ref("Talker","emb"),2,Plan("Predictor","head"),Empty(),G(),2,3,Budget()); Assert(zero.Ok);
+    const modified=BBytes(); modified[897]=0; Save(f.B,modified);
+    const none:List<float64> = List.New();
+    const stale=s.RunPredictorStep(1,1,none,Ref("Predictor","emb"),2,Plan("Predictor","head"),zero.Caches,G(),2,3,Budget());
+    AssertEq(stale.Code,"Stack:HeadWeight:RangeIdentityMismatch"); Assert(!stale.Ok); AssertEq(stale.Scores.Len(),0); AssertEq(stale.Caches.Len(),0);
+    Assert(!s.IsActive()); AssertEq(s.ClosedHandleCount(),2); AssertEq(s.CachedElementCount(),0);
+    AssertEq(s.ReadCallCount(),86); AssertEq(s.ExactReadByteCount(),35586); AssertEq(s.DecodeCount(),28); AssertEq(s.CacheHitCount(),12);
+    AssertEq(zero.Caches.Get(0).Keys.Len(),4);
+}

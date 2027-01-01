@@ -184,6 +184,51 @@ pub class VerifiedModelSession {
         }
         return "ShardRoleNotFound";
     }
+    // Shape-aware queries expose no descriptor or mutable backing storage.
+    // The exact predeclared digest/flat window remains authoritative.
+    pub fn CacheElementLimit()->int32 { return self.MaxCacheElements; }
+    fn ShapeMatches(shardId:string,role:string,tensorName:string,dtype:string,rank:int32,firstDim:int64,secondDim:int64)->bool {
+        if (!self.Active) { return false; }
+        for i in 0..self.Shards.Len() {
+            const shard=self.Shards.Get(i);
+            if (shard.Id==shardId && shard.Role==role) {
+                for j in 0..shard.Layout.Tensors.Len() {
+                    const t=shard.Layout.Tensors.Get(j);
+                    if (t.Name==tensorName && t.Dtype==dtype && t.Shape.Len()==rank && t.Shape.Get(0)==firstDim) {
+                        if (rank==1) { return true; }
+                        return t.Shape.Get(1)==secondDim;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    fn QueryAdmitted(shardId:string,role:string,tensorName:string,dtype:string,first:int64,count:int32)->bool {
+        for i in 0..self.Ranges.Len() {
+            const range=self.Ranges.Get(i); const shard=self.Shards.Get(range.Shard);
+            if (shard.Id==shardId && shard.Role==role && range.Tensor==tensorName &&
+                range.Dtype==dtype && range.First==first && range.Count==count) { return true; }
+        }
+        return false;
+    }
+    pub fn AdmitsVector(shardId:string,role:string,tensorName:string,dtype:string,count:int32)->bool {
+        if (count<1 || count>1048576 || !self.ShapeMatches(shardId,role,tensorName,dtype,1,count as int64,0)) { return false; }
+        return self.QueryAdmitted(shardId,role,tensorName,dtype,0,count);
+    }
+    pub fn AdmitsMatrixRows(shardId:string,role:string,tensorName:string,dtype:string,totalRows:int64,features:int32,firstRow:int64,rowCount:int32)->bool {
+        if (totalRows<1 || features<1 || rowCount<1 || firstRow<0 || firstRow>totalRows || rowCount as int64>totalRows-firstRow ||
+            firstRow>9223372036854775807/features as int64 || rowCount as int64*features as int64>1048576) { return false; }
+        if (!self.ShapeMatches(shardId,role,tensorName,dtype,2,totalRows,features as int64)) { return false; }
+        return self.QueryAdmitted(shardId,role,tensorName,dtype,firstRow*features as int64,rowCount*features);
+    }
+    pub fn FetchVector(shardId:string,role:string,tensorName:string,dtype:string,count:int32)->ModelRangeResult {
+        if (!self.AdmitsVector(shardId,role,tensorName,dtype,count)) { return Bad("ShapeOrRangeNotAdmitted"); }
+        return self.Fetch(shardId,role,tensorName,dtype,0,count);
+    }
+    pub fn FetchMatrixRows(shardId:string,role:string,tensorName:string,dtype:string,totalRows:int64,features:int32,firstRow:int64,rowCount:int32)->ModelRangeResult {
+        if (!self.AdmitsMatrixRows(shardId,role,tensorName,dtype,totalRows,features,firstRow,rowCount)) { return Bad("ShapeOrRangeNotAdmitted"); }
+        return self.Fetch(shardId,role,tensorName,dtype,firstRow*features as int64,rowCount*features);
+    }
     // Exact predeclared range identity, never caller-updated digests. Each
     // fetch validates the selected held prefix and payload, even cache hits.
     pub fn Fetch(shardId:string,role:string,tensorName:string,dtype:string,first:int64,count:int32)->ModelRangeResult {

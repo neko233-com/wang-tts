@@ -123,11 +123,26 @@ fn Calculate(input:PredictorInputRows,file:Stack.VerifiedStackFile,prior:List<St
     if (!phase.Ok) { return Failure("Phases:"+phase.Code); }
     const result=RunStack(input,file,prior,phase,g,vocabulary,ReducedBudget(b,extra,extraRaw),profile);
     if (!result.Ok) { return Failure("Stack:"+result.Code); }
-    if (result.Logits.Len() as int64!=input.Rows as int64*vocabulary as int64 || !Finite(result.Logits)) { return Failure("InvalidPredictorScores"); }
-    const scores:List<float64> = List.New();
-    for i in 0..vocabulary { scores.Push(result.Logits.Get((input.Rows-1)*vocabulary+i)); }
+    const selected=SelectPredictorLastRow(result.Logits,input.Rows,vocabulary);
+    if (!selected.Ok) { return Failure(selected.Code); }
     return new PredictorStepScores { Ok:true, Code:"", Finished:false, Group:input.Group, CacheRows:result.CacheRows,
-        Scores:scores, Caches:result.Caches };
+        Scores:selected.Scores, Caches:result.Caches };
+}
+// Pure numeric last-row selection shared by file and session-backed paths.
+// Returns an independent owned score list; no borrowed cache escapes.
+pub class PredictorScoreSelection {
+    Ok: bool;
+    Code: string;
+    Scores: List<float64>;
+}
+pub fn SelectPredictorLastRow(logits:List<float64>,rows:int32,vocabulary:int32)->PredictorScoreSelection {
+    if (rows<1 || rows>4096 || vocabulary<1 || vocabulary>65536 ||
+        logits.Len() as int64!=rows as int64*vocabulary as int64 || !Finite(logits)) {
+        return new PredictorScoreSelection { Ok:false, Code:"InvalidPredictorScores", Scores:List.New() };
+    }
+    const scores:List<float64> = List.New();
+    for i in 0..vocabulary { scores.Push(logits.Get((rows-1)*vocabulary+i)); }
+    return new PredictorScoreSelection { Ok:true, Code:"", Scores:scores };
 }
 // Generic scaled reference. Both selected ID and numeric embedding are
 // caller inputs; the latter is not automatically tied to model bytes here.
