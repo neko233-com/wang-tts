@@ -1,0 +1,73 @@
+import "../src/QwenTtsWeightPlan.wang" as Qwen;
+fn Prefix(header: string) -> bytes {
+    const raw=header.AsBytes(); const output=Bytes.New(raw.Len()+8);
+    var length=raw.Len();
+    for i in 0..8 { output[i]=length%256; length/=256; }
+    for i in 0..raw.Len() { output[i+8]=raw[i]; }
+    return output;
+}
+fn TalkerHeader() -> string { return r#"{"speaker_encoder.synthetic_padding":{"dtype":"U8","shape":[2147483648],"data_offsets":[0,2147483648]},"talker.model.layers.27.mlp.down_proj.weight":{"dtype":"BF16","shape":[2048,6144],"data_offsets":[2147483648,2172649472]},"talker.model.layers.27.mlp.up_proj.weight":{"dtype":"BF16","shape":[6144,2048],"data_offsets":[2172649472,2197815296]},"talker.model.layers.27.mlp.gate_proj.weight":{"dtype":"BF16","shape":[6144,2048],"data_offsets":[2197815296,2222981120]},"talker.model.layers.27.post_attention_layernorm.weight":{"dtype":"F32","shape":[2048],"data_offsets":[2222981120,2222989312]},"talker.model.layers.27.self_attn.o_proj.weight":{"dtype":"BF16","shape":[2048,2048],"data_offsets":[2222989312,2231377920]},"talker.model.layers.27.self_attn.k_norm.weight":{"dtype":"F32","shape":[128],"data_offsets":[2231377920,2231378432]},"talker.model.layers.27.self_attn.q_norm.weight":{"dtype":"F32","shape":[128],"data_offsets":[2231378432,2231378944]},"talker.model.layers.27.self_attn.v_proj.weight":{"dtype":"BF16","shape":[1024,2048],"data_offsets":[2231378944,2235573248]},"talker.model.layers.27.self_attn.k_proj.weight":{"dtype":"BF16","shape":[1024,2048],"data_offsets":[2235573248,2239767552]},"talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"BF16","shape":[2048,2048],"data_offsets":[2239767552,2248156160]},"talker.model.layers.27.input_layernorm.weight":{"dtype":"F32","shape":[2048],"data_offsets":[2248156160,2248164352]}}"#; }
+fn PredictorHeader() -> string { return r#"{"speaker_encoder.synthetic_padding":{"dtype":"U8","shape":[2147483648],"data_offsets":[0,2147483648]},"talker.code_predictor.model.layers.4.mlp.down_proj.weight":{"dtype":"BF16","shape":[1024,3072],"data_offsets":[2147483648,2153775104]},"talker.code_predictor.model.layers.4.mlp.up_proj.weight":{"dtype":"BF16","shape":[3072,1024],"data_offsets":[2153775104,2160066560]},"talker.code_predictor.model.layers.4.mlp.gate_proj.weight":{"dtype":"BF16","shape":[3072,1024],"data_offsets":[2160066560,2166358016]},"talker.code_predictor.model.layers.4.post_attention_layernorm.weight":{"dtype":"F32","shape":[1024],"data_offsets":[2166358016,2166362112]},"talker.code_predictor.model.layers.4.self_attn.o_proj.weight":{"dtype":"BF16","shape":[1024,2048],"data_offsets":[2166362112,2170556416]},"talker.code_predictor.model.layers.4.self_attn.k_norm.weight":{"dtype":"F32","shape":[128],"data_offsets":[2170556416,2170556928]},"talker.code_predictor.model.layers.4.self_attn.q_norm.weight":{"dtype":"F32","shape":[128],"data_offsets":[2170556928,2170557440]},"talker.code_predictor.model.layers.4.self_attn.v_proj.weight":{"dtype":"BF16","shape":[1024,1024],"data_offsets":[2170557440,2172654592]},"talker.code_predictor.model.layers.4.self_attn.k_proj.weight":{"dtype":"BF16","shape":[1024,1024],"data_offsets":[2172654592,2174751744]},"talker.code_predictor.model.layers.4.self_attn.q_proj.weight":{"dtype":"BF16","shape":[2048,1024],"data_offsets":[2174751744,2178946048]},"talker.code_predictor.model.layers.4.input_layernorm.weight":{"dtype":"F32","shape":[1024],"data_offsets":[2178946048,2178950144]}}"#; }
+fn GlobalsHeader() -> string { return r#"{"speaker_encoder.synthetic_padding":{"dtype":"U8","shape":[2147483648],"data_offsets":[0,2147483648]},"talker.text_projection.linear_fc2.bias":{"dtype":"BF16","shape":[2048],"data_offsets":[2147483648,2147487744]},"talker.text_projection.linear_fc2.weight":{"dtype":"BF16","shape":[2048,2048],"data_offsets":[2147487744,2155876352]},"talker.text_projection.linear_fc1.bias":{"dtype":"BF16","shape":[2048],"data_offsets":[2155876352,2155880448]},"talker.text_projection.linear_fc1.weight":{"dtype":"BF16","shape":[2048,2048],"data_offsets":[2155880448,2164269056]},"talker.codec_head.weight":{"dtype":"BF16","shape":[3072,2048],"data_offsets":[2164269056,2176851968]},"talker.model.norm.weight":{"dtype":"F32","shape":[2048],"data_offsets":[2176851968,2176860160]},"talker.model.text_embedding.weight":{"dtype":"BF16","shape":[151936,2048],"data_offsets":[2176860160,2799190016]},"talker.model.codec_embedding.weight":{"dtype":"BF16","shape":[3072,2048],"data_offsets":[2799190016,2811772928]}}"#; }
+fn GroupHeader() -> string { return r#"{"speaker_encoder.synthetic_padding":{"dtype":"U8","shape":[2147483648],"data_offsets":[0,2147483648]},"talker.code_predictor.lm_head.14.weight":{"dtype":"BF16","shape":[2048,1024],"data_offsets":[2147483648,2151677952]},"talker.code_predictor.model.codec_embedding.14.weight":{"dtype":"BF16","shape":[2048,2048],"data_offsets":[2151677952,2160066560]}}"#; }
+fn PredictorGlobalsHeader() -> string { return r#"{"speaker_encoder.synthetic_padding":{"dtype":"U8","shape":[2147483648],"data_offsets":[0,2147483648]},"talker.code_predictor.small_to_mtp_projection.bias":{"dtype":"BF16","shape":[1024],"data_offsets":[2147483648,2147485696]},"talker.code_predictor.small_to_mtp_projection.weight":{"dtype":"BF16","shape":[1024,2048],"data_offsets":[2147485696,2151680000]},"talker.code_predictor.model.norm.weight":{"dtype":"F32","shape":[1024],"data_offsets":[2151680000,2151684096]}}"#; }
+fn Plan(header: string,payload: int64,role: string,index: int32,tile: int64) -> Qwen.QwenWeightPlan {
+    const prefix=Prefix(header);
+    return Qwen.PlanQwen3TtsWeights(prefix,prefix.Len() as int64+payload,role,index,4096,32,tile);
+}
+fn Refused(result: Qwen.QwenWeightPlan,code: string) {
+    Assert(!result.Ok); AssertEq(result.Code,code); AssertEq(result.Profile,""); AssertEq(result.Role,"");
+    AssertEq(result.Index,-1); AssertEq(result.DataStart,0); AssertEq(result.DataBytes,0); AssertEq(result.Ranges.Len(),0);
+}
+@Test
+fn TalkerNamedRanksAndLargeLogicalOffsets() {
+    const p=Plan(TalkerHeader(),2248164352,"TalkerLayer",27,16384);
+    Assert(p.Ok); AssertEq(p.Profile,"Qwen3Tts12Hz1p7BBaseSourceShape1"); AssertEq(p.Role,"TalkerLayer"); AssertEq(p.Index,27);
+    AssertEq(p.DataStart,1456); AssertEq(p.DataBytes,2248164352); AssertEq(p.Ranges.Len(),11);
+    const q=p.Ranges.Get(1);
+    AssertEq(q.Name,"talker.model.layers.27.self_attn.q_proj.weight");
+    AssertEq(q.Dtype,"BF16"); AssertEq(q.Rows,2048); AssertEq(q.Columns,2048);
+    AssertEq(q.AbsoluteOffset,p.DataStart+2239767552); Assert(q.AbsoluteOffset>2147483647);
+    AssertEq(q.ByteCount,8388608); AssertEq(q.ElementCount,4194304);
+    AssertEq(q.RowBytes,4096); AssertEq(q.RowsPerWindow,4); AssertEq(q.WindowCount,512);
+    const norm=p.Ranges.Get(4); AssertEq(norm.Name,"talker.model.layers.27.self_attn.q_norm.weight");
+    AssertEq(norm.Rows,128); AssertEq(norm.Columns,0); AssertEq(norm.RowBytes,4);
+    const gate=p.Ranges.Get(8); AssertEq(gate.Rows,6144); AssertEq(gate.Columns,2048); AssertEq(gate.ElementCount,12582912);
+    const wide=Plan(TalkerHeader(),2248164352,"TalkerLayer",27,4194304);
+    Assert(wide.Ok); AssertEq(wide.Ranges.Get(1).RowsPerWindow,512); AssertEq(wide.Ranges.Get(1).WindowCount,4);
+}
+@Test
+fn GlobalAndPredictorRolesStayDistinct() {
+    const g=Plan(GlobalsHeader(),2811772928,"TalkerGlobals",-1,16384);
+    Assert(g.Ok); AssertEq(g.Ranges.Len(),8);
+    const embedding=g.Ranges.Get(1); AssertEq(embedding.Name,"talker.model.text_embedding.weight");
+    AssertEq(embedding.Rows,151936); AssertEq(embedding.Columns,2048); AssertEq(embedding.ElementCount,311164928);
+    AssertEq(embedding.AbsoluteOffset,g.DataStart+2176860160); AssertEq(embedding.ByteCount,622329856);
+    AssertEq(embedding.RowsPerWindow,4); AssertEq(embedding.WindowCount,37984);
+    const p=Plan(PredictorHeader(),2178950144,"CodePredictorLayer",4,16384);
+    Assert(p.Ok); AssertEq(p.Ranges.Len(),11); AssertEq(p.Ranges.Get(1).Rows,2048); AssertEq(p.Ranges.Get(1).Columns,1024);
+    AssertEq(p.Ranges.Get(6).Rows,1024); AssertEq(p.Ranges.Get(6).Columns,2048); AssertEq(p.Ranges.Get(8).Rows,3072);
+    const group=Plan(GroupHeader(),2160066560,"CodePredictorGroup",14,16384);
+    Assert(group.Ok); AssertEq(group.Ranges.Len(),2); AssertEq(group.Ranges.Get(0).Name,"talker.code_predictor.model.codec_embedding.14.weight");
+    AssertEq(group.Ranges.Get(0).Columns,2048); AssertEq(group.Ranges.Get(1).Columns,1024);
+    const pg=Plan(PredictorGlobalsHeader(),2151684096,"CodePredictorGlobals",-1,16384);
+    Assert(pg.Ok); AssertEq(pg.Ranges.Len(),3); AssertEq(pg.Ranges.Get(1).Rows,1024); AssertEq(pg.Ranges.Get(1).Columns,2048);
+    AssertEq(pg.Ranges.Get(2).Columns,0);
+    Refused(Plan(GroupHeader(),2160066560,"CodePredictorGroup",15,16384),"InvalidRoleOrIndex");
+    Refused(Qwen.PlanQwen3TtsWeights(Bytes.New(0),0,"SpeakerEncoder",-1,4096,32,16384),"UnsupportedRole");
+}
+@Test
+fn WrongShapeDtypeIdentityAndBudgetRefuseAtomically() {
+    const h=TalkerHeader();
+    const name="talker.model.layers.27.self_attn.q_proj.weight";
+    const missing=h.Replace(name,"talker.model.layers.27.self_attn.unknown.weight");
+    Refused(Plan(missing,2248164352,"TalkerLayer",27,16384),"TensorMissing:"+name);
+    const rank=h.Replace(r#""talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"BF16","shape":[2048,2048]"#,r#""talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"BF16","shape":[4194304]"#);
+    Refused(Plan(rank,2248164352,"TalkerLayer",27,16384),"TensorShape:"+name);
+    const shape=h.Replace(r#""talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"BF16","shape":[2048,2048]"#,r#""talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"BF16","shape":[1024,4096]"#);
+    Refused(Plan(shape,2248164352,"TalkerLayer",27,16384),"TensorShape:"+name);
+    const dtype=h.Replace(r#""talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"BF16""#,r#""talker.model.layers.27.self_attn.q_proj.weight":{"dtype":"I16""#);
+    Refused(Plan(dtype,2248164352,"TalkerLayer",27,16384),"TensorDtype:"+name);
+    Refused(Plan(h,2248164352,"TalkerLayer",27,1024),"WindowTooSmall:"+name);
+    Refused(Plan(h,2248164351,"TalkerLayer",27,16384),"Header:InvalidTensor");
+}

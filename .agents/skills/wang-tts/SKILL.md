@@ -61,6 +61,10 @@ Use `RunReferenceCheckpoint` for the closed `DecoderReference1` tiny complete by
 
 Use `RunGroupedTransformerBlock` with explicit typed weights/geometry and caller-owned prior-layer rotated K and unrotated V; returned cache lists are fresh, failure empty. Keep full shape/phase/logical/term bounds and independently bind model/layer/sequence/absolute position identity. Qwen talker MRoPE phase-channel interleave is not adjacent-pair vector interleave; do not assert upstream model compatibility or production cache/voice performance. See docs/GroupedTransformerBlock.md.
 
+Use `BuildDefaultMultimodalPhases` for default unscaled binary64 phase-channel mapping with explicit caller three-axis rows, theta and sections. Result layout is always SplitHalf vector rotation, even for interleaved phase-channel selection. No real model position semantics, dynamic scaling, float32 bitwise or voice claim. Read docs/MultimodalRotaryPhase.md.
+
+Use `PlanQwen3TtsWeights` only as a fixed source-derived named shape/range plan, checked prefix + asserted logical file extent and exact role/index; no actual model file identity, payload, generic config parser or upstream executable compatibility. Keep speaker/tokenizer separate and explicitly unsupported. Never trust mutable receipts as authority; verify actual stable local raw standard SHA and range against independently trusted metadata and WeightWindow before numerical decode. Read docs/QwenTtsWeightPlan.md; no model download.
+
 For future real local Qwen-style author-once character conditioning and independent quality acceptance, read PLAN's original Mandarin fixture/variant-capability/invalidation/weight-license section. Do not treat reusable reference metadata as actual voice synthesis or consent, and never let the generator grade its own correctness.
 
 ## Agent CLI planning workflow

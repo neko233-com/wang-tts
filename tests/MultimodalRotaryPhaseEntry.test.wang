@@ -1,0 +1,17 @@
+import "../src/Lib.wang" as WangTts;
+fn Close(value: float64,expected: float64) { Assert(value>expected-0.0000000003 && value<expected+0.0000000003); }
+@Test
+fn MultimodalPhasePackageEntry() {
+    const positions: List<int64> = List.New(); positions.Push(0); positions.Push(0); positions.Push(0);
+    positions.Push(1); positions.Push(2); positions.Push(3);
+    const result=WangTts.BuildDefaultMultimodalPhases(positions,2,8,16.0,2,1,1,true,26);
+    Assert(result.Ok); AssertEq(result.Rows,2); AssertEq(result.Pairs,4); AssertEq(result.RotaryLayout,"SplitHalf");
+    AssertEq(result.Cosine.Len(),8); AssertEq(result.Sine.Len(),8);
+    for i in 0..4 { AssertEq(result.Cosine.Get(i),1.0); AssertEq(result.Sine.Get(i),0.0); }
+    Close(result.Cosine.Get(4),0.5403023058681398); Close(result.Sine.Get(4),0.8414709848078965);
+    Close(result.Cosine.Get(5),0.5403023058681398); Close(result.Sine.Get(5),0.8414709848078965);
+    Close(result.Cosine.Get(6),0.7316888688738209); Close(result.Sine.Get(6),0.6816387600233341);
+    Close(result.Cosine.Get(7),0.992197667229329); Close(result.Sine.Get(7),0.12467473338522769);
+    const denied=WangTts.BuildDefaultMultimodalPhases(positions,2,8,16.0,2,1,1,true,25);
+    AssertEq(denied.Code,"ElementBudget"); AssertEq(denied.Cosine.Len(),0); AssertEq(denied.Sine.Len(),0);
+}

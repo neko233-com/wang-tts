@@ -1,0 +1,28 @@
+import "../src/Lib.wang" as WangTts;
+fn Prefix() -> bytes {
+    const header=r#"{"speaker_encoder.synthetic_large_hole":{"dtype":"U8","shape":[4294967296],"data_offsets":[0,4294967296]},"talker.code_predictor.lm_head.0.weight":{"dtype":"BF16","shape":[2048,1024],"data_offsets":[4294967296,4299161600]},"talker.code_predictor.model.codec_embedding.0.weight":{"dtype":"F32","shape":[2048,2048],"data_offsets":[4299161600,4315938816]}}"#.AsBytes();
+    const output=Bytes.New(header.Len()+8);
+    var length=header.Len();
+    for i in 0..8 { output[i]=length%256; length/=256; }
+    for i in 0..header.Len() { output[i+8]=header[i]; }
+    return output;
+}
+@Test
+fn QwenShapePlanPackageEntry() {
+    const prefix=Prefix(); const size=prefix.Len() as int64+4315938816;
+    const result=WangTts.PlanQwen3TtsWeights(prefix,size,"CodePredictorGroup",0,4096,8,1048576);
+    Assert(result.Ok); AssertEq(result.Role,"CodePredictorGroup"); AssertEq(result.Index,0);
+    AssertEq(result.Ranges.Len(),2); AssertEq(result.DataStart,prefix.Len() as int64); AssertEq(result.DataBytes,4315938816);
+    const embedding=result.Ranges.Get(0); const head=result.Ranges.Get(1);
+    AssertEq(embedding.Name,"talker.code_predictor.model.codec_embedding.0.weight");
+    AssertEq(embedding.Dtype,"F32"); AssertEq(embedding.Rows,2048); AssertEq(embedding.Columns,2048);
+    AssertEq(embedding.AbsoluteOffset,prefix.Len() as int64+4299161600);
+    AssertEq(embedding.ByteCount,16777216); AssertEq(embedding.RowBytes,8192);
+    AssertEq(embedding.RowsPerWindow,128); AssertEq(embedding.WindowCount,16);
+    AssertEq(head.Name,"talker.code_predictor.lm_head.0.weight"); AssertEq(head.Dtype,"BF16");
+    AssertEq(head.AbsoluteOffset,prefix.Len() as int64+4294967296); AssertEq(head.RowBytes,2048);
+    AssertEq(head.RowsPerWindow,512); AssertEq(head.WindowCount,4);
+    const denied=WangTts.PlanQwen3TtsWeights(prefix,size,"CodePredictorGroup",0,4096,8,8191);
+    AssertEq(denied.Code,"WindowTooSmall:talker.code_predictor.model.codec_embedding.0.weight");
+    AssertEq(denied.Ranges.Len(),0);
+}

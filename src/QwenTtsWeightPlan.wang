@@ -1,0 +1,132 @@
+// Source-derived shape profile for Qwen3-TTS 12Hz 1.7B Base.
+// Header-only planning: never opens, downloads or executes model data.
+import "./SafeTensor.wang" as SafeTensor;
+class ExpectedTensor {
+    Name: string;
+    Rows: int64;
+    Columns: int64; // 0 means rank-one vector
+}
+pub class QwenTensorRange {
+    Name: string;
+    Dtype: string;
+    Rows: int64;
+    Columns: int64;
+    AbsoluteOffset: int64;
+    ByteCount: int64;
+    ElementCount: int64;
+    RowBytes: int64;
+    RowsPerWindow: int64;
+    WindowCount: int64;
+}
+pub class QwenWeightPlan {
+    Ok: bool;
+    Code: string;
+    Profile: string;
+    Role: string;
+    Index: int32;
+    DataStart: int64;
+    DataBytes: int64;
+    Ranges: List<QwenTensorRange>;
+}
+fn Failure(code: string) -> QwenWeightPlan {
+    return new QwenWeightPlan { Ok:false, Code:code, Profile:"", Role:"", Index:-1, DataStart:0, DataBytes:0, Ranges:List.New() };
+}
+fn Expected(name: string,rows: int64,columns: int64) -> ExpectedTensor {
+    return new ExpectedTensor { Name:name, Rows:rows, Columns:columns };
+}
+fn Layer(root: string,hidden: int64,queryWidth: int64,kvWidth: int64,feedForward: int64) -> List<ExpectedTensor> {
+    const result: List<ExpectedTensor> = List.New();
+    result.Push(Expected(root+"input_layernorm.weight",hidden,0));
+    result.Push(Expected(root+"self_attn.q_proj.weight",queryWidth,hidden));
+    result.Push(Expected(root+"self_attn.k_proj.weight",kvWidth,hidden));
+    result.Push(Expected(root+"self_attn.v_proj.weight",kvWidth,hidden));
+    result.Push(Expected(root+"self_attn.q_norm.weight",128,0));
+    result.Push(Expected(root+"self_attn.k_norm.weight",128,0));
+    result.Push(Expected(root+"self_attn.o_proj.weight",hidden,queryWidth));
+    result.Push(Expected(root+"post_attention_layernorm.weight",hidden,0));
+    result.Push(Expected(root+"mlp.gate_proj.weight",feedForward,hidden));
+    result.Push(Expected(root+"mlp.up_proj.weight",feedForward,hidden));
+    result.Push(Expected(root+"mlp.down_proj.weight",hidden,feedForward));
+    return result;
+}
+fn Required(role: string,index: int32) -> List<ExpectedTensor> {
+    if (role=="TalkerLayer" && index>=0 && index<28) {
+        return Layer("talker.model.layers."+ToString(index)+".",2048,2048,1024,6144);
+    }
+    if (role=="CodePredictorLayer" && index>=0 && index<5) {
+        return Layer("talker.code_predictor.model.layers."+ToString(index)+".",1024,2048,1024,3072);
+    }
+    const result: List<ExpectedTensor> = List.New();
+    if (role=="TalkerGlobals" && index==-1) {
+        result.Push(Expected("talker.model.codec_embedding.weight",3072,2048));
+        result.Push(Expected("talker.model.text_embedding.weight",151936,2048));
+        result.Push(Expected("talker.model.norm.weight",2048,0));
+        result.Push(Expected("talker.codec_head.weight",3072,2048));
+        result.Push(Expected("talker.text_projection.linear_fc1.weight",2048,2048));
+        result.Push(Expected("talker.text_projection.linear_fc1.bias",2048,0));
+        result.Push(Expected("talker.text_projection.linear_fc2.weight",2048,2048));
+        result.Push(Expected("talker.text_projection.linear_fc2.bias",2048,0));
+    } else if (role=="CodePredictorGlobals" && index==-1) {
+        result.Push(Expected("talker.code_predictor.model.norm.weight",1024,0));
+        result.Push(Expected("talker.code_predictor.small_to_mtp_projection.weight",1024,2048));
+        result.Push(Expected("talker.code_predictor.small_to_mtp_projection.bias",1024,0));
+    } else if (role=="CodePredictorGroup" && index>=0 && index<15) {
+        result.Push(Expected("talker.code_predictor.model.codec_embedding."+ToString(index)+".weight",2048,2048));
+        result.Push(Expected("talker.code_predictor.lm_head."+ToString(index)+".weight",2048,1024));
+    }
+    return result;
+}
+fn FloatWidth(dtype: string) -> int64 {
+    if (dtype=="F32") { return 4; }
+    if (dtype=="F16" || dtype=="BF16") { return 2; }
+    return 0;
+}
+fn Find(layout: SafeTensor.Layout,name: string) -> int32 {
+    for i in 0..layout.Tensors.Len() {
+        if (layout.Tensors.Get(i).Name==name) { return i; }
+    }
+    return -1;
+}
+// A fixed source-derived expected shape profile, not a model config parser.
+// Role/index selects one layer/global/group cohort. Parse header once.
+// Extra unrelated descriptors are validated structurally by SafeTensor but
+// not selected, interpreted, or executed. Speaker/tokenizer mapping separate.
+pub fn PlanQwen3TtsWeights(prefix: bytes,logicalFileBytes: int64,role: string,index: int32,
+    maxHeaderBytes: int32,maxTensors: int32,maxWindowBytes: int64) -> QwenWeightPlan {
+    if (role=="SpeakerEncoder" || role=="SpeechTokenizer") { return Failure("UnsupportedRole"); }
+    if (maxWindowBytes<1 || maxWindowBytes>4194304) { return Failure("InvalidWindowBudget"); }
+    const expected=Required(role,index);
+    if (expected.Len()==0) { return Failure("InvalidRoleOrIndex"); }
+    const layout=SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);
+    if (!layout.Ok) { return Failure("Header:"+layout.Code); }
+    const ranges: List<QwenTensorRange> = List.New();
+    for i in 0..expected.Len() {
+        const need=expected.Get(i);
+        const position=Find(layout,need.Name);
+        if (position<0) { return Failure("TensorMissing:"+need.Name); }
+        const tensor=layout.Tensors.Get(position);
+        if (need.Columns==0) {
+            if (tensor.Shape.Len()!=1 || tensor.Shape.Get(0)!=need.Rows) { return Failure("TensorShape:"+need.Name); }
+        } else {
+            if (tensor.Shape.Len()!=2 || tensor.Shape.Get(0)!=need.Rows || tensor.Shape.Get(1)!=need.Columns) { return Failure("TensorShape:"+need.Name); }
+        }
+        const width=FloatWidth(tensor.Dtype);
+        if (width==0) { return Failure("TensorDtype:"+need.Name); }
+        var rowElements=need.Columns;
+        if (rowElements==0) { rowElements=1; }
+        const rowBytes=rowElements*width;
+        const elements=need.Rows*rowElements;
+        if (tensor.End-tensor.Begin!=elements*width) { return Failure("TensorExtent:"+need.Name); }
+        var rowsPerWindow=maxWindowBytes/rowBytes;
+        const elementRows=1048576/rowElements;
+        if (rowsPerWindow>elementRows) { rowsPerWindow=elementRows; }
+        if (rowsPerWindow>need.Rows) { rowsPerWindow=need.Rows; }
+        if (rowsPerWindow<1) { return Failure("WindowTooSmall:"+need.Name); }
+        const windowCount=(need.Rows+rowsPerWindow-1)/rowsPerWindow;
+        ranges.Push(new QwenTensorRange { Name:need.Name, Dtype:tensor.Dtype, Rows:need.Rows, Columns:need.Columns,
+            AbsoluteOffset:layout.DataStart+tensor.Begin, ByteCount:tensor.End-tensor.Begin, ElementCount:elements,
+            RowBytes:rowBytes, RowsPerWindow:rowsPerWindow, WindowCount:windowCount });
+    }
+    return new QwenWeightPlan { Ok:true, Code:"", Profile:"Qwen3Tts12Hz1p7BBaseSourceShape1",
+        Role:role, Index:index, DataStart:layout.DataStart, DataBytes:layout.DataBytes, Ranges:ranges };
+}

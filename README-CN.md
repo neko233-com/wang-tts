@@ -59,6 +59,10 @@
 
 `RunGroupedTransformerBlock` 真正组合有界多头 GQA 模型数值层：每头 Q/K RMSNorm、共享显式 RoPE 相位、因果注意力、SwiGLU 残差，以及每次新分配的完整旋转 K/未旋转 V，实现调用方持有的增量缓存数值一致；不修改先前缓存，失败无部分结果。官方 Wang1.1.0 macOS ARM64 CWANG=0 直接严格38/5/0，3 个全量、增量及拒绝合成用例分别 VM/WBC/Native 各3/3。另一个单 token、4 查询头/2 KV 头本地公共入口样例分别通过 Source VM/WBC/Native 各1/1，包入口247函数/19模块、样例256/20，严格所有权零诊断；独立缓存及输出数值、135 元素/76 乘加预算及134元素拒绝。详见 [GQA 参考层](docs/GroupedTransformerBlock.md)。仅参考 Qwen 数值结构，不代表真实模型权重、完整维度、MRoPE 生成、缓存分页/会话身份、语音或性能验收。
 
+`BuildDefaultMultimodalPhases` 根据显式三轴位置与 theta，真实生成默认未缩放的有界旋转 cos/sin；Qwen 风格的相位通道交错不同于向量相邻对旋转，返回现有 Rotary/GQA 使用的 `SplitHalf` 布局。官方 Wang1.1.0 macOS ARM64 CWANG=0 直接严格19/4/0，3 个合成用例分别 VM/WBC/Native 各3/3（包括公开 talker 元数据形状与合成位置的独立数值）。另一个双 token 本地公共入口样例分别通过 Source VM/WBC/Native 各1/1，包入口250函数/20模块、样例252/21，严格所有权零诊断；后来新增独立 Qwen 权重规划委托未改变该入口，未重复测试。详见 [MRoPE 参考](docs/MultimodalRotaryPhase.md)。binary64 数值参考，未声称上游 float32 位级、实际序列/模型/语音或吞吐验收。
+
+`PlanQwen3TtsWeights` 从固定的官方源码形状参考（1.7B Base）映射调用方 SafeTensors 头和逻辑大小，精确校验名称、秩、形状、dtype、层/全局/预测器分组角色，计算有符号64位绝对偏移与≤4MiB、≤1M元素的确定性行窗口；speaker/tokenizer 分离并明确拒绝。官方源码及配置是形状依据，测试只有极小合成头与>2GiB逻辑偏移，无实际模型载荷、真实模型头或本地文件哈希验证。实际 stock0 Mac 严格105/5/0，直接 VM/WBC/Native 各3/3；另一个公共入口合成头逻辑>4GiB、三模式各1/1，组合包入口258函数/21模块、样例260/22所有权零诊断。详见 [Qwen 权重规划](docs/QwenTtsWeightPlan.md)。未声称完整上游模型、真实权重、分块数值执行、真实语音或性能验收。
+
 ## Agent 本地批量规划、客观 PCM 检查和断点续跑 CLI
 
 详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：

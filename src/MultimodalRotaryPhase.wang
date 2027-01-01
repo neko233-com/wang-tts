@@ -1,0 +1,62 @@
+// Default, three-axis multimodal phase channel selection reference.
+// Binary64 reference; upstream Qwen uses lower-precision arithmetic.
+pub class MultimodalPhaseResult {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Pairs: int32;
+    RotaryLayout: string;
+    Cosine: List<float64>;
+    Sine: List<float64>;
+}
+fn Failure(code: string) -> MultimodalPhaseResult {
+    return new MultimodalPhaseResult { Ok:false, Code:code, Rows:0, Pairs:0, RotaryLayout:"", Cosine:List.New(), Sine:List.New() };
+}
+// positions [rows,3] in caller-defined temporal/height/width order.
+// "Interleaved" here refers to phase-channel assignment, NEVER vector
+// adjacent-pair rotation. Result is for split-half vector rotation.
+pub fn BuildDefaultMultimodalPhases(positions: List<int64>,rows: int32,rotaryFeatures: int32,theta: float64,
+    temporal: int32,height: int32,width: int32,channelInterleaved: bool,maxElements: int64) -> MultimodalPhaseResult {
+    if (rows<1 || rows>4096 || rotaryFeatures<2 || rotaryFeatures>4096 || rotaryFeatures%2!=0 ||
+        theta!=theta || !(theta>=1.0 && theta<=1000000000000.0) || maxElements<1 || maxElements>1048576) { return Failure("InvalidGeometryOrBudget"); }
+    const half=rotaryFeatures/2;
+    if (temporal<0 || temporal>half || height<0 || height>half || width<0 || width>half ||
+        temporal+height+width!=half) { return Failure("InvalidSections"); }
+    // The last phase channel of each stride-3 overwritten axis must exist.
+    // Temporal owns every channel not overwritten by the other two axes.
+    if (channelInterleaved && ((height>0 && 3*height-2>=half) || (width>0 && 3*width-1>=half))) { return Failure("InvalidInterleavedSections"); }
+    const count=rows as int64*half as int64;
+    if (3*rows as int64+half as int64+2*count>maxElements) { return Failure("ElementBudget"); }
+    if (positions.Len()!=rows*3) { return Failure("InvalidPositionExtent"); }
+    for i in 0..positions.Len() {
+        if (positions.Get(i)<0 || positions.Get(i)>65535) { return Failure("InvalidPosition"); }
+    }
+    const frequency: List<float64> = List.New();
+    const logTheta=Math.Log(theta);
+    for i in 0..half {
+        const inverse=Math.Exp(-logTheta*(i as float64)/(half as float64));
+        if (inverse!=inverse || !(inverse>0.0 && inverse<=1.0)) { return Failure("InvalidFrequency"); }
+        frequency.Push(inverse);
+    }
+    const cosine: List<float64> = List.New();
+    const sine: List<float64> = List.New();
+    for row in 0..rows {
+        for i in 0..half {
+            var axis=0;
+            if (channelInterleaved) {
+                if (i%3==1 && i<3*height) { axis=1; }
+                else if (i%3==2 && i<3*width) { axis=2; }
+            } else {
+                if (i>=temporal+height) { axis=2; }
+                else if (i>=temporal) { axis=1; }
+            }
+            const angle=(positions.Get(row*3+axis) as float64)*frequency.Get(i);
+            const c=Math.Cos(angle); const s=Math.Sin(angle);
+            if (c!=c || s!=s || !(c>=-1.0 && c<=1.0 && s>=-1.0 && s<=1.0)) { return Failure("InvalidPhase"); }
+            const norm=c*c+s*s;
+            if (!(norm>=0.999999 && norm<=1.000001)) { return Failure("InvalidPhase"); }
+            cosine.Push(c); sine.Push(s);
+        }
+    }
+    return new MultimodalPhaseResult { Ok:true, Code:"", Rows:rows, Pairs:half, RotaryLayout:"SplitHalf", Cosine:cosine, Sine:sine };
+}

@@ -1,0 +1,55 @@
+import "../src/MultimodalRotaryPhase.wang" as Phase;
+import "../src/Rotary.wang" as Rotary;
+fn Position(a: int64,b: int64,c: int64) -> List<int64> {
+    const result: List<int64> = List.New(); result.Push(a); result.Push(b); result.Push(c); return result;
+}
+fn Close(value: float64,expected: float64) { Assert(value>expected-0.0000000003 && value<expected+0.0000000003); }
+fn Refused(result: Phase.MultimodalPhaseResult,code: string) {
+    Assert(!result.Ok); AssertEq(result.Code,code); AssertEq(result.Rows,0); AssertEq(result.Pairs,0);
+    AssertEq(result.RotaryLayout,""); AssertEq(result.Cosine.Len(),0); AssertEq(result.Sine.Len(),0);
+}
+@Test
+fn TalkerDefaultSectionMappingOracle() {
+    const p=Phase.BuildDefaultMultimodalPhases(Position(2,5,11),1,128,1000000.0,24,20,20,true,195);
+    Assert(p.Ok); AssertEq(p.Rows,1); AssertEq(p.Pairs,64); AssertEq(p.RotaryLayout,"SplitHalf");
+    AssertEq(p.Cosine.Len(),64); AssertEq(p.Sine.Len(),64);
+    Close(p.Cosine.Get(0),-0.4161468365471424); Close(p.Sine.Get(0),0.9092974268256817);
+    Close(p.Cosine.Get(1),-0.6312610029024239); Close(p.Sine.Get(1),-0.775570465022119);
+    Close(p.Cosine.Get(2),0.6524278888616379); Close(p.Sine.Get(2),0.7578508097478991);
+    Close(p.Sine.Get(3),0.8657255873531919);
+    Close(p.Sine.Get(58),0.00001825870636172737); Close(p.Sine.Get(59),0.00003236999893264913);
+    Close(p.Sine.Get(60),0.00000474274741130553); Close(p.Sine.Get(61),0.000003821905949931576);
+    Close(p.Sine.Get(62),0.0000030798530521141147); Close(p.Sine.Get(63),0.000002481875521500891);
+    Refused(Phase.BuildDefaultMultimodalPhases(Position(2,5,11),1,128,1000000.0,24,20,20,true,194),"ElementBudget");
+}
+@Test
+fn InterleavedChannelsVersusVectorSplitHalf() {
+    const position=Position(1,2,3);
+    const p=Phase.BuildDefaultMultimodalPhases(position,1,12,10000.0,2,2,2,true,21);
+    const c=Phase.BuildDefaultMultimodalPhases(position,1,12,10000.0,2,2,2,false,21);
+    Assert(p.Ok && c.Ok);
+    Close(p.Sine.Get(1),0.41767683462581273); Close(c.Sine.Get(1),0.21378066605529897);
+    Close(p.Sine.Get(3),0.009999833334166664); Close(c.Sine.Get(3),0.01999866669333308);
+    const input: List<float64> = List.New();
+    for i in 1..13 { input.Push(i as float64); }
+    const rotated=Rotary.ApplyRotary(input,p.Cosine,p.Sine,1,12,12,p.RotaryLayout,36);
+    Assert(rotated.Ok); AssertEq(rotated.Values.Len(),12);
+    Close(rotated.Values.Get(0),-5.349994587787135); Close(rotated.Values.Get(1),-1.5242233697226908);
+    Close(rotated.Values.Get(5),5.9832844686262705); Close(rotated.Values.Get(6),4.623587125884875);
+    Close(rotated.Values.Get(7),8.10411889838687); Close(rotated.Values.Get(11),12.008343223255057);
+    const equal=Position(7,7,7);
+    const one=Phase.BuildDefaultMultimodalPhases(equal,1,12,10000.0,2,2,2,true,21);
+    const two=Phase.BuildDefaultMultimodalPhases(equal,1,12,10000.0,2,2,2,false,21);
+    Assert(one.Ok && two.Ok);
+    for i in 0..6 { AssertEq(one.Cosine.Get(i),two.Cosine.Get(i)); AssertEq(one.Sine.Get(i),two.Sine.Get(i)); }
+}
+@Test
+fn InvalidPositionsSectionsAndBudget() {
+    const p=Position(1,2,3);
+    Refused(Phase.BuildDefaultMultimodalPhases(p,1,12,10000.0,0,4,2,true,21),"InvalidInterleavedSections");
+    Refused(Phase.BuildDefaultMultimodalPhases(p,1,12,10000.0,2,2,1,false,21),"InvalidSections");
+    Refused(Phase.BuildDefaultMultimodalPhases(p,1,12,0.5,2,2,2,true,21),"InvalidGeometryOrBudget");
+    Refused(Phase.BuildDefaultMultimodalPhases(Position(1,-1,2),1,12,10000.0,2,2,2,true,21),"InvalidPosition");
+    Refused(Phase.BuildDefaultMultimodalPhases(Position(1,2,65536),1,12,10000.0,2,2,2,true,21),"InvalidPosition");
+    Refused(Phase.BuildDefaultMultimodalPhases(p,2,12,10000.0,2,2,2,true,36),"InvalidPositionExtent");
+}
