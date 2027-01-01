@@ -1,0 +1,260 @@
+name: Optional Qwen 0.6B reference dependency preflight
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-qwen-reference
+  cancel-in-progress: false
+jobs:
+  resolve-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Resolve pinned CPU dependencies and inspect stock reference tool (no model acquisition)
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          set -eu
+          python3.12 -I - <<'PY'
+          import hashlib,json,os,pathlib,platform,re,selectors,shutil,signal,stat,subprocess,sys,tempfile,time,urllib.parse,urllib.request
+          ROOT_REPO="neko233-com/wang-tts"
+          SOURCE={"commit":"022e286b98fbec7e1e916cb940cdf532cd9f488e","tree":"33e4644dc5a698874fa035630d1878aa453b564c","files":37,"bytes":8554657,"max_blob":8044886,"manifest_bytes":3240,"manifest_sha256":"f82db7ffed0ae6f5c3aa9838a85177f9d449386e7db6e6cfcb2af3fbb760c84c","github_verification":"valid"}
+          MODEL_REV="5d83992436eae1d760afd27aff78a71d676296fc"
+          MODEL_FILES=[
+           ["config.json",4494,"git","4e923f500f5c3eeb78d44072e7049b28817c2e04"],
+           ["generation_config.json",245,"git","1872b16d4535564abf2db5d6debe6cddd82b7f2e"],
+           ["merges.txt",1671839,"git","20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0"],
+           ["model.safetensors",1829344272,"sha256","180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6"],
+           ["preprocessor_config.json",127,"git","0525dd953bb9241912f7147666f0d535165d5d4f"],
+           ["speech_tokenizer/config.json",2336,"git","06cc8dc4c5ec8a1929086b71b98c313020d9268b"],
+           ["speech_tokenizer/configuration.json",76,"git","ab58e2eaf53cd14a1a2a7527d9261ceea93a24cd"],
+           ["speech_tokenizer/model.safetensors",682293092,"sha256","836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"],
+           ["speech_tokenizer/preprocessor_config.json",234,"git","ba40914f4f49ab98a8ca545d4892ef7291a39592"],
+           ["tokenizer_config.json",7344,"git","6ff9fd60cc623bb54bbd603cbd418c97a11528d7"],
+           ["vocab.json",2776833,"git","4783fe10ac3adce15ac8f358ef5462739852c569"],
+          ]
+          CPU={
+           "torch":{"version":"2.8.0+cpu","url":"https://download-r2.pytorch.org/whl/cpu/torch-2.8.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl","sha256":"cb9a8ba8137ab24e36bf1742cb79a1294bd374db570f09fc15a5e1318160db4e","bytes":183914597},
+           "torchaudio":{"version":"2.8.0+cpu","url":"https://download-r2.pytorch.org/whl/cpu/torchaudio-2.8.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl","sha256":"9377faee65a290578280ac7f4884c3586253dac2ca28c60f458ff6efe86a6b05","bytes":1830103},
+          }
+          # Official pinned reference source imported directly, no demo/gradio UI or
+          # qwen-tts package build. PyPI sox1.4.1 is an official wheel; 1.5.0 is sdist.
+          REQUIREMENTS=["transformers==4.57.3","accelerate==1.12.0","numpy==1.26.4","librosa==0.11.0","soundfile==0.13.1","sox==1.4.1","onnxruntime==1.22.1","einops==0.8.1"]+[f"{k} @ {v['url']}#sha256={v['sha256']}" for k,v in CPU.items()]
+          GIB=1024**3
+          DISK_CAP=GIB
+          MIN_AVAILABLE_DISK=9*GIB
+          MIN_AVAILABLE_MEM=12*GIB
+          MAX_WHEEL_BYTES=650*1024**2
+          MAX_EXPANDED_WHEELS=3*GIB
+          MAX_MODEL_BYTES=2516100892
+          MAX_PACKAGE_COUNT=128
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def canon(name):return re.sub(r"[-_.]+","-",name).lower()
+          def safe_atom(s,limit):
+              return isinstance(s,str) and 0<len(s)<=limit and all(32<=ord(c)<=126 for c in s)
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]==ROOT_REPO and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          need(sum(x[1] for x in MODEL_FILES)==MAX_MODEL_BYTES,"model-metadata-extent")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-qwen-reference-preflight.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-qwen-lock-",dir=runner_temp))
+          receipt={"format":"wang-tts-qwen-reference-dependency-preflight/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"runner":"ubuntu-24.04-x64-public","source":SOURCE,"model_revision":MODEL_REV,"model_files":MODEL_FILES,"model_bytes":MAX_MODEL_BYTES,"license":"Apache-2.0 official code and model card","model_acquired":False,"voice_acquired":False,"dependencies_installed":False,"inference_executed":False,"commands":[],"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","PYTHONNOUSERSITE":"1","PIP_CONFIG_FILE":"/dev/null","PIP_NO_CACHE_DIR":"1","PIP_DISABLE_PIP_VERSION_CHECK":"1","PIP_NO_INPUT":"1","OMP_NUM_THREADS":"1","OPENBLAS_NUM_THREADS":"1"}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000)})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          def bounded_json(path,cap):
+              st=path.lstat();need(stat.S_ISREG(st.st_mode) and st.st_size<=cap,"report-file-bound")
+              data=path.read_bytes();need(len(data)==st.st_size,"report-file-extent")
+              return json.loads(data)
+          def exact_https(url,host):
+              p=urllib.parse.urlsplit(url)
+              return p.scheme=="https" and p.hostname==host and p.port in (None,443) and p.username is None and p.password is None and not p.fragment and not p.query
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):raise Refusal("unexpected-metadata-redirect")
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),RejectRedirect())
+          def pypi_file(name,version,url,expected):
+              need(exact_https(url,"files.pythonhosted.org"),"non-official-wheel-host")
+              path=urllib.parse.urlsplit(url).path
+              filename=urllib.parse.unquote(path.rsplit("/",1)[-1])
+              need(safe_atom(filename,200) and filename.endswith(".whl") and "/" not in filename and "\\" not in filename,"wheel-filename")
+              uri=f"https://pypi.org/pypi/{urllib.parse.quote(name,safe='')}/{urllib.parse.quote(version,safe='')}/json"
+              with opener.open(urllib.request.Request(uri,headers={"User-Agent":"WangTtsQwenPreflight/1","Accept-Encoding":"identity"}),timeout=15) as r:
+                  need(r.status==200 and r.geturl()==uri and r.headers.get("Content-Encoding","identity").lower()=="identity","pypi-metadata-response")
+                  b=r.read(2097153);need(len(b)<=2097152,"pypi-metadata-bound")
+              meta=json.loads(b);need(canon(meta["info"]["name"])==name and meta["info"]["version"]==version,"package-metadata")
+              candidates=[x for x in meta["urls"] if x["filename"]==filename and x["url"]==url and x["digests"]["sha256"]==expected and x["packagetype"]=="bdist_wheel" and not x["yanked"]]
+              need(len(candidates)==1 and type(candidates[0]["size"]) is int and candidates[0]["size"]>0,"wheel-identity")
+              lic=meta["info"].get("license_expression") or meta["info"].get("license")
+              # License strings are untrusted metadata, not permissions. Only compact
+              # printable single-line labels emitted; ambiguous ones need human review.
+              if not safe_atom(lic,128):lic="ReviewRequired"
+              return candidates[0]["size"],filename,lic
+          def resolve_lock(p):
+              x=bounded_json(p,4194304);need(x.get("version")=="1" and isinstance(x.get("install"),list),"pip-report")
+              install=x["install"];need(0<len(install)<=MAX_PACKAGE_COUNT,"package-count")
+              rows=[];seen=set();total=0;deadline=time.monotonic()+180
+              for e in install:
+                  need(time.monotonic()<deadline,"lock-metadata-deadline")
+                  metadata=e["metadata"];rawname=metadata["name"];version=metadata["version"];name=canon(rawname)
+                  need(re.fullmatch("[a-z0-9-]{1,100}",name) and safe_atom(version,80) and name not in seen,"package-name-version")
+                  need(not name.startswith(("nvidia-","cuda-","triton")) and name not in {"gradio","qwen-tts"},"unexpected-package")
+                  seen.add(name);d=e["download_info"];url=d["url"];h=d["archive_info"]["hashes"]["sha256"]
+                  need(isinstance(h,str) and re.fullmatch("[0-9a-f]{64}",h),"wheel-hash")
+                  if name in CPU:
+                      pinned=CPU[name]
+                      need(version==pinned["version"] and url==pinned["url"] and h==pinned["sha256"],"exact-cpu-wheel")
+                      size=pinned["bytes"];filename=urllib.parse.unquote(url.rsplit("/",1)[-1]);lic="BSD-3-Clause" if name=="torch" else "BSD-2-Clause"
+                  else:
+                      size,filename,lic=pypi_file(name,version,url,h)
+                  total+=size;need(total<=MAX_WHEEL_BYTES,"compressed-wheel-budget")
+                  rows.append({"name":name,"version":version,"filename":filename,"url":url,"sha256":h,"bytes":size,"license_metadata":lic})
+                  disk()
+              for name in ("torch","torchaudio","transformers","accelerate","numpy","librosa","soundfile","sox","onnxruntime","einops"):
+                  need(name in seen,"missing-runtime-dependency")
+              return sorted(rows,key=lambda x:x["name"]),total
+          try:
+              receipt["stage"]="runner-capacity"
+              free=shutil.disk_usage(root).free
+              mem=0
+              with open("/proc/meminfo","r",encoding="ascii") as f:
+                  for line in f:
+                      if line.startswith("MemAvailable:"):mem=int(line.split()[1])*1024;break
+              receipt["capacity"]={"disk_available_bytes":free,"memory_available_bytes":mem,"cpu_count":os.cpu_count(),"python":platform.python_version(),"min_disk":MIN_AVAILABLE_DISK,"min_mem":MIN_AVAILABLE_MEM}
+              need(free>=MIN_AVAILABLE_DISK and mem>=MIN_AVAILABLE_MEM,"runner-capacity")
+              receipt["stage"]="stock-reference-tool"
+              voice=None
+              for name in ("/usr/bin/espeak-ng","/usr/bin/espeak"):
+                  p=pathlib.Path(name)
+                  if p.is_file() and os.access(p,os.X_OK):
+                      voice=name;break
+              if voice:
+                  out,code=run("stock-espeak-version",[voice,"--version"],10,65536)
+                  receipt["stock_reference_tool"]={"available":True,"name":pathlib.Path(voice).name,"version_stdout_sha256":sha(out)}
+              else:
+                  # No install, package update or package download. Local signed
+                  # package cache metadata only to inform a subsequent reviewed plan.
+                  out,code=run("apt-cache-espeak",["/usr/bin/apt-cache","show","espeak-ng","libespeak-ng1","espeak-ng-data"],10,65536,True)
+                  records=[]
+                  for chunk in out.decode("utf-8",errors="replace").split("\n\n"):
+                      fields={}
+                      for line in chunk.splitlines():
+                          k,sep,v=line.partition(": ")
+                          if sep and k in {"Package","Version","Architecture","Size","SHA256","Filename"} and safe_atom(v,256):fields[k]=v
+                      if set(fields)=={"Package","Version","Architecture","Size","SHA256","Filename"} and re.fullmatch("[0-9a-f]{64}",fields["SHA256"]) and fields["Size"].isdigit():records.append(fields)
+                  receipt["stock_reference_tool"]={"available":False,"local_apt_metadata":records[:12],"apt_exit":code}
+              receipt["stage"]="dependency-dry-run"
+              plan=root/"pip-report.json"
+              run("pip-resolve-wheel-only",[sys.executable,"-I","-m","pip","install","--dry-run","--ignore-installed","--only-binary=:all:","--no-cache-dir","--no-input","--index-url","https://pypi.org/simple","--report",plan,*REQUIREMENTS],180)
+              receipt["stage"]="lock-verification"
+              rows,total=resolve_lock(plan)
+              ceiling=MAX_MODEL_BYTES+SOURCE["bytes"]+total+MAX_EXPANDED_WHEELS+512*1024**2
+              need(ceiling<MIN_AVAILABLE_DISK and ceiling<free,"conservative-footprint")
+              receipt["lock"]=rows;receipt["wheel_bytes"]=total;receipt["expanded_wheel_cap_bytes"]=MAX_EXPANDED_WHEELS
+              receipt["reference_footprint_upper_budget_bytes"]=ceiling
+              receipt["stage"]="complete";receipt["status"]="ResolvedOnly"
+          except Refusal as e:
+              receipt["failure_code"]=str(e)
+          except Exception as e:
+              receipt["failure_type"]=type(e).__name__ if type(e).__name__ in {"OSError","FileNotFoundError","PermissionError","ValueError","UnicodeDecodeError","JSONDecodeError","TimeoutExpired","HTTPError","URLError","SSLError","KeyError","TypeError"} else "Other"
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["stage"]="cleanup";receipt["status"]="Failed"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Qwen reference preflight",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="ResolvedOnly" and receipt["cleanup"] else 1)
+          
+          PY
+      - name: Retain only compact dependency lock and footprint
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-qwen-reference-preflight
+          path: ${{ runner.temp }}/wang-tts-qwen-reference-preflight.json
+          if-no-files-found: ignore
+          retention-days: 7
