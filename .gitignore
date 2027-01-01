@@ -1,0 +1,8 @@
+/build/
+/target/
+/.wang/
+/.wang-cache/
+*.wbc
+*.wav
+*.flac
+*.safetensors

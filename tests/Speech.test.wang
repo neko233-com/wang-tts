@@ -1,0 +1,55 @@
+import "../src/Lib.wang" as Tts;
+fn Voice() -> Tts.VoiceProfile {
+    return new Tts.VoiceProfile { Id: "MoonMage", Revision: "v1", Provenance: "SyntheticDesign", Locale: "zh-CN", Timbre: "明亮、坚定、轻柔" };
+}
+fn Job() -> Tts.SpeechJob {
+    return new Tts.SpeechJob { Id: "Line001", VoiceId: "MoonMage", VoiceRevision: "v1", Text: "勇敢前进！", Emotion: "Happy", RatePermille: 1000, PitchCents: 0, Seed: 42, SampleRate: 48000, Channels: 2, MaxDurationMs: 10 };
+}
+@Test
+fn ExactGeometry() {
+    const voice = Voice();
+    const job = Job();
+    const result = Tts.AdmitSpeech(voice, job, 3840);
+    Assert(result.Ok);
+    AssertEq(result.MaxFrames, 480);
+    AssertEq(result.MaxPcmBytes, 3840);
+    AssertEq(Tts.ValidatePcm(voice, job, Bytes.New(3840), 3840), "");
+    AssertEq(Tts.ValidatePcm(voice, job, Bytes.New(3), 3840), "InvalidPcmExtent");
+    AssertEq(Tts.ValidatePcm(voice, job, Bytes.New(3848), 3840), "InvalidPcmExtent");
+    AssertEq(Tts.ValidatePcm(voice, job, Bytes.New(0), 3840), "InvalidPcmExtent");
+    AssertEq(Tts.AdmitSpeech(voice, job, 3839).Code, "PcmBudget");
+}
+@Test
+fn RefusesInvalidJobAndVoiceMetadata() {
+    const voice = Voice();
+    const job = Job();
+    voice.Provenance = "Unverified";
+    AssertEq(Tts.AdmitSpeech(voice, job, 3840).Code, "InvalidVoiceProvenance");
+    voice.Provenance = "SyntheticDesign";
+    job.VoiceRevision = "v2";
+    AssertEq(Tts.AdmitSpeech(voice, job, 3840).Code, "VoiceMismatchOrJobIdentity");
+    job.VoiceRevision = "v1";
+    job.Emotion = "Unknown";
+    AssertEq(Tts.AdmitSpeech(voice, job, 3840).Code, "InvalidTextOrEmotion");
+    job.Emotion = "Calm";
+    job.Text = " \n\t";
+    AssertEq(Tts.AdmitSpeech(voice, job, 3840).Code, "InvalidTextOrEmotion");
+    job.Text = "Hello";
+    job.RatePermille = 2001;
+    AssertEq(Tts.AdmitSpeech(voice, job, 3840).Code, "InvalidProsody");
+}
+@Test
+fn HiResLogicalGeometryWithoutLargeAllocation() {
+    const voice = Voice();
+    const job = Job();
+    job.SampleRate = 192000;
+    job.MaxDurationMs = 120000;
+    AssertEq(Tts.AdmitSpeech(voice, job, 67108864).Code, "PcmBudget");
+    job.MaxDurationMs = 1;
+    const result = Tts.AdmitSpeech(voice, job, 1536);
+    Assert(result.Ok);
+    AssertEq(result.MaxFrames, 192);
+    AssertEq(result.MaxPcmBytes, 1536);
+    job.SampleRate = 192001;
+    AssertEq(Tts.AdmitSpeech(voice, job, 1536).Code, "InvalidAudioGeometry");
+}

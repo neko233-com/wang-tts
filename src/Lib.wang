@@ -1,0 +1,89 @@
+import Utf8;
+
+pub class VoiceProfile {
+    Id: string;
+    Revision: string;
+    Provenance: string;
+    Locale: string;
+    Timbre: string;
+}
+pub class SpeechJob {
+    Id: string;
+    VoiceId: string;
+    VoiceRevision: string;
+    Text: string;
+    Emotion: string;
+    RatePermille: int32;
+    PitchCents: int32;
+    Seed: int64;
+    SampleRate: int32;
+    Channels: int32;
+    MaxDurationMs: int32;
+}
+pub class Admission {
+    Ok: bool;
+    Code: string;
+    MaxFrames: int64;
+    MaxPcmBytes: int64;
+}
+fn Reject(code: string) -> Admission {
+    return new Admission { Ok: false, Code: code, MaxFrames: 0, MaxPcmBytes: 0 };
+}
+fn ValidIdentifier(value: string) -> bool {
+    const data = value.AsBytes();
+    if (data.Len() < 1 || data.Len() > 96) { return false; }
+    var index: int32 = 0;
+    while (index < data.Len()) {
+        const c = data[index];
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46)) { return false; }
+        index += 1;
+    }
+    return true;
+}
+fn ValidText(value: string, maxBytes: int32) -> bool {
+    const data = value.AsBytes();
+    if (data.Len() < 1 || data.Len() > maxBytes || !Utf8.valid(data)) { return false; }
+    var index: int32 = 0;
+    var visible = false;
+    while (index < data.Len()) {
+        const c = data[index];
+        if ((c < 32 && c != 9 && c != 10 && c != 13) || c == 127) { return false; }
+        if (c > 32) { visible = true; }
+        index += 1;
+    }
+    return visible;
+}
+fn ValidEmotion(value: string) -> bool {
+    return value == "Neutral" || value == "Happy" || value == "Sad" || value == "Angry" || value == "Fearful" || value == "Surprised" || value == "Calm";
+}
+// Checks declared metadata; never establishes real-world consent or authorizes generation.
+pub fn ValidateVoice(profile: VoiceProfile) -> string {
+    if (!ValidIdentifier(profile.Id) || !ValidIdentifier(profile.Revision)) { return "InvalidVoiceIdentity"; }
+    if (profile.Provenance != "SyntheticDesign" && profile.Provenance != "LicensedConsented") { return "InvalidVoiceProvenance"; }
+    if (profile.Locale != "zh-CN" && profile.Locale != "en-US" && profile.Locale != "ja-JP") { return "UnsupportedLocale"; }
+    if (!ValidText(profile.Timbre, 1024)) { return "InvalidTimbre"; }
+    return "";
+}
+// Only admission for a caller-authorized job, not inference, a file-system action or a consent check.
+pub fn AdmitSpeech(profile: VoiceProfile, job: SpeechJob, maxPcmBytes: int64) -> Admission {
+    const voiceError = ValidateVoice(profile);
+    if (voiceError != "") { return Reject(voiceError); }
+    if (!ValidIdentifier(job.Id) || job.VoiceId != profile.Id || job.VoiceRevision != profile.Revision) { return Reject("VoiceMismatchOrJobIdentity"); }
+    if (!ValidText(job.Text, 16384) || !ValidEmotion(job.Emotion)) { return Reject("InvalidTextOrEmotion"); }
+    if (job.RatePermille < 500 || job.RatePermille > 2000 || job.PitchCents < -1200 || job.PitchCents > 1200 || job.Seed < 0) { return Reject("InvalidProsody"); }
+    if (job.SampleRate < 8000 || job.SampleRate > 192000 || job.Channels < 1 || job.Channels > 2 || job.MaxDurationMs < 1 || job.MaxDurationMs > 120000) { return Reject("InvalidAudioGeometry"); }
+    if (maxPcmBytes < 1 || maxPcmBytes > 67108864) { return Reject("InvalidPcmBudget"); }
+    const frames = (job.SampleRate as int64 * job.MaxDurationMs as int64) / 1000;
+    const bytes = frames * job.Channels as int64 * 4;
+    if (frames < 1 || bytes > maxPcmBytes) { return Reject("PcmBudget"); }
+    return new Admission { Ok: true, Code: "", MaxFrames: frames, MaxPcmBytes: bytes };
+}
+// Validates a provider's complete packed little-endian signed Q31 PCM extent;
+ // does not certify audio fidelity, duration promises or speech identity.
+pub fn ValidatePcm(profile: VoiceProfile, job: SpeechJob, pcm: bytes, maxPcmBytes: int64) -> string {
+    const admitted = AdmitSpeech(profile, job, maxPcmBytes);
+    if (!admitted.Ok) { return admitted.Code; }
+    const size = pcm.Len() as int64;
+    if (size == 0 || size > admitted.MaxPcmBytes || size % (job.Channels as int64 * 4) != 0) { return "InvalidPcmExtent"; }
+    return "";
+}

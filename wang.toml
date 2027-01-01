@@ -1,0 +1,7 @@
+[package]
+name = "wang-tts"
+version = "0.1.0"
+entry = "src/Lib.wang"
+description = "Pure Wang bounded character speech job and PCM contract"
+
+[dependencies]
