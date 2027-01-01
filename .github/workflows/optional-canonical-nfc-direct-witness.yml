@@ -1,0 +1,271 @@
+name: Optional canonical NFC direct stock witness
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed public main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-wang-tts-direct-witness
+  cancel-in-progress: false
+jobs:
+  local-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Admit exact public workflow and create owned script staging
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/wang-tts
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          python3.12 -I -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["id"]==1520327417 and r["private"] is False and r["default_branch"]=="main"'
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-nfc-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$owned"
+          test ! -L "$owned"
+      - name: Stage exact worker segment 1
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-nfc-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test ! -e "$owned/worker.py"
+          cat > "$owned/worker.py" <<'WANG_NFC_WORKER_1'
+          import hashlib,json,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tarfile,tempfile,time,urllib.parse,urllib.request
+          SOURCE="// Canonical normalization with explicit caller-owned Unicode canonical tables.\n// The caller must provide a complete, versioned table for general NFC claims.\nimport Utf8;\n\npub class CanonicalNfcTable {\n    Profile: string;\n    CombiningClasses: Map<int32,int32>;\n    Decompositions: Map<int32,string>;\n    Compositions: Map<int64,int32>;\n}\npub class CanonicalNfcResult {\n    Ok: bool;\n    Code: string;\n    Text: string;\n    Scalars: int32;\n    Work: int64;\n}\nfn NfcFailure(code: string) -> CanonicalNfcResult {\n    return new CanonicalNfcResult { Ok:false, Code:code, Text:\"\", Scalars:0, Work:0 };\n}\nfn ValidScalar(point: int32) -> bool {\n    return point>=0 && point<=1114111 && !(point>=55296 && point<=57343);\n}\npub fn CanonicalCompositionKey(first: int32,second: int32) -> int64 {\n    if (!ValidScalar(first) || !ValidScalar(second)) { return -1; }\n    return (first as int64)*1114112+(second as int64);\n}\nfn CombiningClass(table: CanonicalNfcTable,point: int32) -> int32 {\n    if (!ValidScalar(point)) { return -1; }\n    if (!table.CombiningClasses.Has(point)) { return 0; }\n    const value=table.CombiningClasses.Get(point);\n    if (value<1 || value>255) { return -1; }\n    return value;\n}\n// UAX #15 algorithmic Hangul composition, independent of caller tables.\nfn HangulComposition(first: int32,second: int32) -> int32 {\n    if (first>=4352 && first<4371 && second>=4449 && second<4470) {\n        return 44032+((first-4352)*21+(second-4449))*28;\n    }\n    if (first>=44032 && first<55204 && (first-44032)%28==0 && second>4519 && second<4547) {\n        return first+second-4519;\n    }\n    return -1;\n}\nfn TableComposition(table: CanonicalNfcTable,first: int32,second: int32) -> int32 {\n    const hangul=HangulComposition(first,second);\n    if (hangul>=0) { return hangul; }\n    const key=CanonicalCompositionKey(first,second);\n    if (key<0) { return -2; }\n    if (!table.Compositions.Has(key)) { return -1; }\n    const composed=table.Compositions.Get(key);\n    if (!ValidScalar(composed) || CombiningClass(table,composed)!=0 || !table.Decompositions.Has(composed)) { return -2; }\n    const raw=table.Decompositions.Get(composed);\n    if (raw.Len()<2 || raw.Len()>8) { return -2; }\n    const decompositionBytes=raw.AsBytes();\n    if (!Utf8.valid(decompositionBytes)) { return -2; }\n    const a=Utf8.read(decompositionBytes,0);\n    if (a.size<1 || a.point!=first || a.size>=decompositionBytes.Len()) { return -2; }\n    const b=Utf8.read(decompositionBytes,a.size);\n    if (b.size<1 || b.point!=second || a.size+b.size!=decompositionBytes.Len()) { return -2; }\n    return composed;\n}\n// A successful result means the supplied records and metered algorithm were\n// admitted; it does not attest that the caller's Unicode table is complete.\npub fn NormalizeCanonicalWithTable(table: CanonicalNfcTable,input: string,maxInputBytes: int32,maxScalars: int32,maxWork: int64) -> CanonicalNfcResult {\n    if (table.Profile!=\"UnicodeCanonicalTable1\" || table.CombiningClasses.Len()>8192 ||\n        table.Decompositions.Len()>8192 || table.Compositions.Len()>8192) { return NfcFailure(\"InvalidTable\"); }\n    if (maxInputBytes<0 || maxInputBytes>65536 || maxScalars<0 || maxScalars>16384 ||\n        maxWork<0 || maxWork>4194304 || input.Len()>maxInputBytes) { return NfcFailure(\"InvalidBudget\"); }\n    const data=input.AsBytes();\n    if (data.Len()>maxInputBytes || !Utf8.valid(data)) { return NfcFailure(\"InvalidInput\"); }\n    const stack: List<int32> = List.New();\n    for k in 0..64 { stack.Push(0); }\n    const ordered: List<int32> = List.New();\n    const classes: List<int32> = List.New();\n    var offset=0; var work: int64=0;\n    while (offset<data.Len()) {\n        const initial=Utf8.read(data,offset);\n        if (initial.size<1 || !ValidScalar(initial.point)) { return NfcFailure(\"InvalidInput\"); }\n        offset+=initial.size;\n        stack.Set(0,initial.point);\n        var depth=1;\n        while (depth>0) {\n            if (work>=maxWork) { return NfcFailure(\"WorkBudget\"); }\n            work+=1; depth-=1;\n            const point=stack.Get(depth);\n            // SIndex, LIndex, VIndex, TIndex from UAX #15.\n            if (point>=44032 && point<55204) {\n                const index=point-44032; const tail=index%28;\n                if (depth+3>64) { return NfcFailure(\"DecompositionDepth\"); }\n                if (tail!=0) { stack.Set(depth,4519+tail); depth+=1; }\n                stack.Set(depth,4449+(index%588)/28); depth+=1;\n                stack.Set(depth,4352+index/588); depth+=1;\n                continue;\n            }\n            if (table.Decompositions.Has(point)) {\n                const decomposition=table.Decompositions.Get(point);\n                if (decomposition.Len()<1 || decomposition.Len()>8) { return NfcFailure(\"InvalidDecomposition\"); }\n                const decompositionBytes=decomposition.AsBytes();\n                if (decompositionBytes.Len()<1 || decompositionBytes.Len()>8 || !Utf8.valid(decompositionBytes)) { return NfcFailure(\"InvalidDecomposition\"); }\n                const first=Utf8.read(decompositionBytes,0);\n                if (first.size<1 || !ValidScalar(first.point)) { return NfcFailure(\"InvalidDecomposition\"); }\n                if (first.size<decompositionBytes.Len()) {\n                    const second=Utf8.read(decompositionBytes,first.size);\n                    if (second.size<1 || first.size+second.size!=decompositionBytes.Len() || !ValidScalar(second.point) || depth+2>64) {\n                        return NfcFailure(\"InvalidDecomposition\");\n                    }\n                    stack.Set(depth,second.point); depth+=1;\n                }\n                if (depth>=64) { return NfcFailure(\"DecompositionDepth\"); }\n                stack.Set(depth,first.point); depth+=1;\n                continue;\n            }\n            const cls=CombiningClass(table,point);\n            if (cls<0) { return NfcFailure(\"InvalidCombiningClass\"); }\n            if (ordered.Len()>=maxScalars) { return NfcFailure(\"ScalarBudget\"); }\n            var position=ordered.Len();\n            ordered.Push(point); classes.Push(cls);\n            // Stable canonical-order insertion: never cross a starter or\n            // reorder equal combining classes. All comparisons metered.\n            while (position>0 && cls!=0) {\n                if (work>=maxWork) { return NfcFailure(\"WorkBudget\"); }\n                work+=1;\n                const previousClass=classes.Get(position-1);\n                if (previousClass<=cls) { break; }\n                ordered.Set(position,ordered.Get(position-1));\n                classes.Set(position,previousClass);\n                position-=1;\n            }\n            ordered.Set(position,point); classes.Set(position,cls);\n        }\n    }\n    const result: List<int32> = List.New();\n    var starter=-1; var lastClass=0;\n    for index in 0..ordered.Len() {\n        if (work>=maxWork) { return NfcFailure(\"WorkBudget\"); }\n        work+=1;\n        const point=ordered.Get(index); const cls=classes.Get(index);\n        if (starter>=0 && (lastClass==0 || lastClass<cls)) {\n            const composed=TableComposition(table,result.Get(starter),point);\n            if (composed==-2) { return NfcFailure(\"InvalidComposition\"); }\n            if (composed>=0) {\n                result.Set(starter,composed);\n                continue;\n            }\n        }\n        if (cls==0) { starter=result.Len(); }\n        result.Push(point); lastClass=cls;\n    }\n    var byteCount=0;\n    for i in 0..result.Len() { byteCount+=Utf8.encode(result.Get(i)).Len(); }\n    const output=Bytes.New(byteCount); var cursor=0;\n    for i in 0..result.Len() {\n        const encoded=Utf8.encode(result.Get(i));\n        for j in 0..encoded.Len() { output[cursor]=encoded[j]; cursor+=1; }\n    }\n    return new CanonicalNfcResult { Ok:true, Code:\"\", Text:output.AsString(), Scalars:result.Len(), Work:work };\n}\n"
+          TEST="import \"../src/CanonicalNfc.wang\" as Nfc;\nimport Utf8;\n\nfn CodePoint(point: int32) -> string { return Utf8.encode(point).AsString(); }\nfn SmallTable() -> Nfc.CanonicalNfcTable {\n    const classes: Map<int32,int32> = Map.New();\n    classes.Set(768,230); classes.Set(769,230); classes.Set(773,230); classes.Set(778,230); classes.Set(789,232);\n    const decompositions: Map<int32,string> = Map.New();\n    decompositions.Set(197,\"A\"+CodePoint(778));\n    decompositions.Set(193,\"A\"+CodePoint(769));\n    decompositions.Set(224,\"a\"+CodePoint(768));\n    decompositions.Set(8491,CodePoint(197));\n    const compositions: Map<int64,int32> = Map.New();\n    compositions.Set(Nfc.CanonicalCompositionKey(65,778),197);\n    compositions.Set(Nfc.CanonicalCompositionKey(65,769),193);\n    compositions.Set(Nfc.CanonicalCompositionKey(97,768),224);\n    return new Nfc.CanonicalNfcTable { Profile:\"UnicodeCanonicalTable1\", CombiningClasses:classes, Decompositions:decompositions, Compositions:compositions };\n}\n@Test\nfn CanonicalRecursionAndReorder() {\n    const table=SmallTable();\n    const a=Nfc.NormalizeCanonicalWithTable(table,CodePoint(8491)+\"a\"+CodePoint(789)+CodePoint(768),64,32,128);\n    Assert(a.Ok);\n    AssertEq(CodePoint(197)+CodePoint(224)+CodePoint(789),a.Text);\n    AssertEq(3,a.Scalars);\n    const b=Nfc.NormalizeCanonicalWithTable(table,a.Text,64,32,128);\n    Assert(b.Ok); AssertEq(a.Text,b.Text);\n}\n@Test\nfn CanonicalBlockingAndHangul() {\n    const table=SmallTable();\n    const blocked=\"A\"+CodePoint(773)+CodePoint(778);\n    const a=Nfc.NormalizeCanonicalWithTable(table,blocked,64,32,128);\n    Assert(a.Ok); AssertEq(blocked,a.Text);\n    const jamo=CodePoint(4352)+CodePoint(4449)+CodePoint(4520);\n    const b=Nfc.NormalizeCanonicalWithTable(table,jamo,64,32,128);\n    Assert(b.Ok); AssertEq(CodePoint(44033),b.Text);\n    const c=Nfc.NormalizeCanonicalWithTable(table,b.Text,64,32,128);\n    Assert(c.Ok); AssertEq(b.Text,c.Text);\n}\n@Test\nfn CanonicalRefusals() {\n    const table=SmallTable();\n    const limited=Nfc.NormalizeCanonicalWithTable(table,CodePoint(8491),64,1,128);\n    Assert(!limited.Ok); AssertEq(\"ScalarBudget\",limited.Code); AssertEq(\"\",limited.Text);\n    const work=Nfc.NormalizeCanonicalWithTable(table,\"A\",64,32,1);\n    Assert(!work.Ok); AssertEq(\"WorkBudget\",work.Code);\n    const budget=Nfc.NormalizeCanonicalWithTable(table,\"ABC\",2,32,128);\n    Assert(!budget.Ok);\n    const invalidClasses: Map<int32,int32> = Map.New(); invalidClasses.Set(778,300);\n    const emptyD: Map<int32,string> = Map.New();\n    const emptyC: Map<int64,int32> = Map.New();\n    const invalid=new Nfc.CanonicalNfcTable { Profile:\"UnicodeCanonicalTable1\", CombiningClasses:invalidClasses, Decompositions:emptyD, Compositions:emptyC };\n    const bad=Nfc.NormalizeCanonicalWithTable(invalid,CodePoint(778),64,32,128);\n    Assert(!bad.Ok); AssertEq(\"InvalidCombiningClass\",bad.Code);\n    const cycleClasses: Map<int32,int32> = Map.New();\n    const cycleD: Map<int32,string> = Map.New(); cycleD.Set(65,\"A\");\n    const cycleC: Map<int64,int32> = Map.New();\n    const cycle=new Nfc.CanonicalNfcTable { Profile:\"UnicodeCanonicalTable1\", CombiningClasses:cycleClasses, Decompositions:cycleD, Compositions:cycleC };\n    const exhausted=Nfc.NormalizeCanonicalWithTable(cycle,\"A\",64,32,16);\n    Assert(!exhausted.Ok); AssertEq(\"WorkBudget\",exhausted.Code); AssertEq(\"\",exhausted.Text);\n}\n"
+          SOURCE_SHA="270c634a61b14eccbf9590fe9e7049ec56d5a70564cea5ded0873c89b8c29eee"
+          TEST_SHA="df6383997b3291984e09e8ed7f0694b23edc8ef5c5a467dc8f0fc8dc9fbbc9b7"
+          # Frozen official release metadata and exact public HEAD redirect identities.
+          RELEASE="https://github.com/neko233-com/wang-lang/releases/download/v1.1.0/"
+          ARCHIVE="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          ARCHIVE_BYTES=38791382
+          ARCHIVE_SHA="9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"
+          ARCHIVE_TERMINAL="/github-production-release-asset/1485867597/ca795d37-1043-40b7-9e35-e00923f9d99c"
+          PACKAGE_RECEIPT="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          PACKAGE_RECEIPT_SHA="5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b"
+          PACKAGE_RECEIPT_TERMINAL="/github-production-release-asset/1485867597/ecf4b26d-ae16-453c-ac6b-eaad1aa48b28"
+          BINARY_SHA="63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"
+          BINARY_BYTES=110468080
+          NAMES={"CanonicalRecursionAndReorder","CanonicalBlockingAndHangul","CanonicalRefusals"}
+          GIB=1024**3
+          DISK_CAP=512*1024**2
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/wang-tts" and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-canonical-nfc-direct.json"
+          need(not report.exists(),"receipt-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-nfc-stock-",dir=runner_temp))
+          project=root/"project";project.mkdir()
+          receipt={"format":"wang-tts-canonical-nfc-direct-stock-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"source_sha256":SOURCE_SHA,"test_sha256":TEST_SHA,"toolchain":"official Wang 1.1.0 stock CWANG=0 Linux x64","scope":"Three original explicit-table canonical normalization tests only, not full UCD/plain Qwen tokenizer parity","commands":[],"modes":{},"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","CWANG":"0","XDG_CACHE_HOME":str(root/"cache"),"XDG_CONFIG_HOME":str(root/"config")}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+          WANG_NFC_WORKER_1
+      - name: Stage exact worker segment 2
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-nfc-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_NFC_WORKER_2'
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000),"stdout_excerpt":bytes(buf[0][:4096]).decode("utf-8","replace").replace(str(root),"<owned>"),"stderr_excerpt":bytes(buf[1][:4096]).decode("utf-8","replace").replace(str(root),"<owned>")})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,path):self.path=path;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1;u=urllib.parse.urlsplit(newurl)
+                  need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="github.com" and u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.path==self.path and not u.username and not u.password and u.port in (None,443),"release-redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(name,n,digest,terminal):
+              receipt["stage"]="acquire-"+name
+              redirect=Redirect(terminal);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              dest=root/name;h=hashlib.sha256();total=0;deadline=time.monotonic()+90
+              with opener.open(urllib.request.Request(RELEASE+name,headers={"User-Agent":"wang-tts-stock-nfc-witness/1","Accept-Encoding":"identity"}),timeout=20) as r,dest.open("xb") as f:
+                  u=urllib.parse.urlsplit(r.url);need(r.status==200 and redirect.count==1 and u.hostname=="release-assets.githubusercontent.com" and u.path==terminal and r.headers.get("Content-Length")==str(n),"release-terminal")
+                  while True:
+                      need(time.monotonic()<deadline,"release-deadline")
+                      data=r.read(min(1024*1024,n-total+1))
+                      if not data:break
+                      total+=len(data);need(total<=n,"release-extent");h.update(data);f.write(data)
+              need(total==n and h.hexdigest()==digest,"release-integrity");disk()
+              return dest
+          def extract_wang(archive):
+              dest=root/"wang";selected=0;expanded=0
+              with tarfile.open(archive,"r:gz") as tar:
+                  for entry in tar:
+                      p=pathlib.PurePosixPath(entry.name)
+                      need(not p.is_absolute() and ".." not in p.parts and (entry.isfile() or entry.isdir()),"archive-member")
+                      if entry.isfile():expanded+=entry.size;need(expanded<=256*1024**2,"archive-expanded-cap")
+                      if p.name=="wang" and entry.isfile():
+                          selected+=1;need(selected==1 and entry.size==BINARY_BYTES,"binary-extent")
+                          h=hashlib.sha256();total=0
+                          with tar.extractfile(entry) as stream,dest.open("xb") as out:
+                              while True:
+                                  data=stream.read(1024*1024)
+                                  if not data:break
+                                  total+=len(data);need(total<=BINARY_BYTES,"binary-extent");h.update(data);out.write(data)
+                          need(total==BINARY_BYTES and h.hexdigest()==BINARY_SHA,"binary-integrity")
+              need(selected==1,"binary-identity")
+              with dest.open("rb") as f:header=f.read(20)
+              need(header[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",header,18)[0]==62,"binary-architecture")
+              dest.chmod(0o700);disk();return dest
+          def machine_result(raw,mode):
+              d=json.loads(raw)
+              need(d["format"]=="wang-tests-result/1" and d["ok"] is True and d["scope"]==("executed-vm-tests" if mode=="Source" else "executed-wbc-tests"),"machine-mode")
+              counts=d["counts"]
+              need(counts=={"files":1,"passed":3,"failed":0,"skipped":0,"unsupported":0,"total":3} and len(d["files"])==1,"machine-counts")
+              rows=d["files"][0]["cases"]
+              need(len(rows)==3 and {r["name"] for r in rows}==NAMES and all(r["status"]=="pass" for r in rows),"machine-cases")
+              return {"scope":d["scope"],"counts":counts,"cases":sorted(r["name"] for r in rows)}
+          try:
+              need(shutil.disk_usage(root).free>=GIB,"host-disk-capacity")
+              need(sha(SOURCE.encode())==SOURCE_SHA and sha(TEST.encode())==TEST_SHA,"fixture-identity")
+              (project/"src").mkdir();(project/"tests").mkdir()
+              (project/"src/CanonicalNfc.wang").write_bytes(SOURCE.encode())
+              testfile=project/"tests/CanonicalNfc.test.wang";testfile.write_bytes(TEST.encode())
+              meta=acquire(PACKAGE_RECEIPT,2380,PACKAGE_RECEIPT_SHA,PACKAGE_RECEIPT_TERMINAL)
+              package=json.loads(meta.read_bytes())
+              need(package["version"]=="1.1.0" and package["cwang"]=="0" and package["target"]=="x86_64-unknown-linux-musl" and package["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and package["archive"]["bytes"]==ARCHIVE_BYTES and package["archive"]["sha256"]==ARCHIVE_SHA and package["payload"]["wang"]["bytes"]==BINARY_BYTES and package["payload"]["wang"]["sha256"]==BINARY_SHA,"official-release-receipt")
+              receipt["release"]={"source":package["source_commit"],"archive_sha256":ARCHIVE_SHA,"archive_bytes":ARCHIVE_BYTES,"receipt_sha256":PACKAGE_RECEIPT_SHA,"binary_sha256":BINARY_SHA,"binary_bytes":BINARY_BYTES}
+              archive=acquire(ARCHIVE,ARCHIVE_BYTES,ARCHIVE_SHA,ARCHIVE_TERMINAL)
+              wang=extract_wang(archive)
+              version,_=run("version",[wang,"--version"],15)
+              need(re.search(r"\b1\.1\.0\b",version.decode("utf8")) is not None,"stock-version")
+              run("strict-check",[wang,"check",testfile,"--ownership"],45)
+              for mode,flags in (("Source",[]),("WBC",["--wbc","--wbc-timeout-ms","60000"])):
+                  raw,_=run(mode,[wang,"test",testfile,"--strict","-j","1","--result-json",*flags],120)
+                  receipt["modes"][mode]=machine_result(raw,mode)
+              raw,_=run("Native",[wang,"test",testfile,"--strict","-v","-j","1","--native","--native-timeout-ms","60000"],120)
+              out=raw.decode("utf8")
+              matches=re.findall(r"^test ([A-Za-z0-9_]+) \.\.\. ok\r?$",out,re.M)
+              need(len(matches)==3 and set(matches)==NAMES and re.search(r"^native: 3 passed, 0 failed, 0 unsupported, 1 file\(s\)\r?$",out,re.M),"native-results")
+              receipt["modes"]["Native"]={"passed":3,"failed":0,"unsupported":0,"files":1,"cases":sorted(matches)}
+              receipt["status"]="Passed";receipt["stage"]="complete"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["status"]="Failed";receipt["stage"]="cleanup"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Canonical NFC direct stock",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Passed" and receipt["cleanup"] else 1)
+          WANG_NFC_WORKER_2
+      - name: Verify exact worker and run selected stock tests
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-nfc-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          printf '%s  %s\n' 'e89ce518e0cd093bc474a13ea301392390592331e9e3d0af2cbf1ff24bdb0126' "$owned/worker.py" | sha256sum -c -
+          python3.12 -I "$owned/worker.py"
+      - name: Retain only bounded redacted JSON evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-canonical-nfc-direct
+          path: ${{ runner.temp }}/wang-tts-canonical-nfc-direct.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retire only owned worker staging
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          owned="$RUNNER_TEMP/wang-nfc-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if test -d "$owned" && test ! -L "$owned"; then
+            rm -f -- "$owned/worker.py"
+            rmdir -- "$owned"
+          fi
