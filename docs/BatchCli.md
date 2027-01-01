@@ -9,7 +9,7 @@ CWANG=0 wang run cli/Main.wang -- capabilities
 CWANG=0 wang run cli/Main.wang -- plan cli/examples/Batch.example.json
 ```
 
-The committed sample is tiny fictional metadata and synthetic dialogue, not model weights, private audio or real speaker consent. No installed executable or distribution is claimed by this source entrypoint.
+The committed sample is tiny fictional metadata and synthetic dialogue, not model weights, private audio or real speaker consent. No installed executable or binary distribution is included. A standalone native macOS ARM64 build was separately qualified below.
 
 ## Manifest
 
@@ -27,4 +27,20 @@ Condition digest is lowercase SHA-256 of compact JSON array UTF-8 using the fixe
 
 ## Focused tests
 
-`tests/BatchPlan.test.wang`: four small deterministic cases (exact canonical Unicode and >2^53 seed digest; atomic late duplicate/budget/unknown emotion; malformed/duplicate escaped-key/invalid integers/closed shape/over-limit/empty jobs; truthful capabilities). Actual official Wang 1.1.0 macOS ARM64 CWANG=0: strict test 242 functions/18 modules and CLI 342 functions/20 modules, both zero diagnostics. All four selected direct synthetic cases passed Source VM/WBC/native 4/4 each (12 executions). An additional nine genuine source CLI processes (`wang run cli/Main.wang -- ...`) passed exact single-line JSON and exit checks: capabilities and the committed manifest exit 0; malformed JSON, 1 MiB+1 input, duplicate ID, unsupported locale, late batch-budget failure, missing input and unsupported command exit 2, with empty plans. Independent Python compact Unicode digest matched both successful rows, each projecting 1,600 frames/6,400 bytes (total 12,800). All 14 selected commands had empty stderr; no unexpected files remained and owned scratch was removed. The initial R1 strict fixture-only parse failure was corrected by using raw JSON literal fragments; no test executed before correction. This is source CLI process and native module-test evidence only, not a built/installed native CLI, remote package, other-target, model/voice/device or throughput qualification. No earlier tests rerun.
+`tests/BatchPlan.test.wang`: four small deterministic cases (exact canonical Unicode and >2^53 seed digest; atomic late duplicate/budget/unknown emotion; malformed/duplicate escaped-key/invalid integers/closed shape/over-limit/empty jobs; truthful capabilities). Actual official Wang 1.1.0 macOS ARM64 CWANG=0: strict test 242 functions/18 modules and CLI 342 functions/20 modules, both zero diagnostics. All four selected direct synthetic cases passed Source VM/WBC/native 4/4 each (12 executions). An additional nine genuine source CLI processes (`wang run cli/Main.wang -- ...`) passed exact single-line JSON and exit checks: capabilities and the committed manifest exit 0; malformed JSON, 1 MiB+1 input, duplicate ID, unsupported locale, late batch-budget failure, missing input and unsupported command exit 2, with empty plans. Independent Python compact Unicode digest matched both successful rows, each projecting 1,600 frames/6,400 bytes (total 12,800). All 14 selected commands had empty stderr; no unexpected files remained and owned scratch was removed. The initial R1 strict fixture-only parse failure was corrected by using raw JSON literal fragments; no test executed before correction. This paragraph records source CLI process and native module-test evidence; the separately qualified local native executable is recorded below. No installed/remote package, other-target, model/voice/device or throughput qualification. No earlier tests rerun.
+
+## Build and run a standalone local native CLI
+
+From the trusted project root, select a fresh caller-owned output directory:
+
+```sh
+CWANG=0 wang build-bin cli/Main.wang --backend native --no-plugins -o build-native
+./build-native/wang-tts capabilities
+./build-native/wang-tts plan cli/examples/Batch.example.json
+```
+
+The second form runs the actual emitted executable directly, without the Wang interpreter or a shell inside the application; keep the trusted project/workspace root as the current directory so its explicit manifest path resolves within that root. The demonstrated filename is the package name on macOS ARM64, not an assumed other-platform path. Remove only your own disposable output directory after use. No installation, PATH modification or published binary asset is required or implied.
+
+Actual scoped native receipt at source `d55d0f591eb491676ccf4a4f69c67381c928a2b8`, official Wang 1.1.0 macOS ARM64 compiler SHA256 `c91f029a0c06ccb59a06b695a1cb67923c8db8f04a6536876f4df45727f9c72c`, CWANG=0, plugins off, one build exit 0. Output was `build-native/wang-tts`, Mach-O 64-bit ARM64 executable (CPU 0x0100000c, file type MH_EXECUTE), 365,936 bytes, SHA256 `4e4033fe292d19f465cf0fe820d775947999bc1b863e6cdbaff49fb8f279af4b`, 21 modules. This is one measured output hash, not a reproducible-build guarantee.
+
+Six direct native process checks passed: capabilities and the committed synthetic manifest exit 0; duplicate ID, 1 MiB+1 file, late batch cap and an unsupported synthesis command exit 2. Each emitted JSON stdout was byte-for-byte identical to its earlier source CLI receipt; all seven commands (build + six processes) had empty stderr. Only owned scratch inputs/outputs were used; no unexpected files or retained binary. The earlier 12 module tests and nine source CLI processes were not repeated. No installed or distributed executable, other-platform build, real speech synthesis, model inference, provider, device or performance claim.

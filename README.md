@@ -69,3 +69,16 @@ Construct `TransformerBlock.BlockWeights` using the explicit public module type 
 `AttendCachedGrouped` executes bounded CPU grouped-query attention over caller-provided token-major cached K/V rows with explicit past/current causal alignment, grouped-head mapping, stable softmax and one reused scratch row; no cache mutation, lifecycle manager, positional inference, GPU or model execution. See [grouped attention contract](docs/GroupedAttention.md). Direct CWANG=0 Mac ownership clean and four synthetic cases each VM/WBC/native passed (including incremental final-token equality to full causal). One additional local package-entry alias fixture passed Source VM/WBC/native 1/1 each; package root and entry strict ownership checks clean (zero diagnostics). No remote installation, model weights, voice quality, throughput or other-platform proof.
 
 `RunDecoderStack` orchestrates a real bounded pure Wang CPU decoder reference: token Gather, up to 128 ordered caller-owned no-bias single-head layers, final RMSNorm and separate vocabulary Dense logits. Construct `DecoderStack.DecoderGeometry` and `TransformerBlock.BlockWeights` via their explicit public module type imports. Whole-stack shape, logical element and cumulative multiply-add budgets are preflighted; late refusal returns no partial logits. Direct official Wang1.1.0 macOS ARM64 CWANG=0 strict ownership 41/7/0 and three independent synthetic cases VM/WBC/native 3/3 each. One new local package-entry alias fixture passed Source VM/WBC/native 1/1 each; strict package root 228 functions/17 modules and entry 233/18, zero diagnostics. The distinct two-layer one-token fixture checks the independent output and 157-element/68-term budget with budget-minus-one refusal. See [decoder stack](docs/DecoderStack.md). No actual model/tokenizer, weight mapping, generated speech, incremental GQA/KV lifecycle, throughput or other-platform qualification.
+
+## Local agent CLI (planning only)
+
+See [batch CLI contract, examples and native build](docs/BatchCli.md). From the trusted workspace root:
+
+```sh
+CWANG=0 wang run cli/Main.wang -- capabilities
+CWANG=0 wang run cli/Main.wang -- plan cli/examples/Batch.example.json
+CWANG=0 wang build-bin cli/Main.wang --backend native --no-plugins -o build-native
+./build-native/wang-tts plan cli/examples/Batch.example.json
+```
+
+Use a fresh owned output directory. The CLI performs bounded explicit local manifest planning, rejects unsupported commands/duplicate IDs/bad shapes/budgets atomically, and reports deterministic non-secret condition digests without emitting dialogue or timbre. It has no synthesis/ASR/model execution/network. Actual stock0 Wang 1.1.0 macOS ARM64: 12 focused module executions, nine real source CLI processes, then one local native Mach-O executable build and six direct native processes (success/refusals) with exact source JSON/exit parity. The scratch binary was cleaned; no published executable, installation, other-platform or real speech claim.

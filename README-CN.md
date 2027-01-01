@@ -54,3 +54,16 @@
 `AttendCachedGrouped` 对调用方提供的 token-major 缓存 K/V 运行分组查询注意力，明确 past/current 对齐、因果键范围、分组映射、稳定 softmax 和单行复用；不会修改缓存或自动管理设备、位置、缓存生命周期。详见 [GQA 契约](docs/GroupedAttention.md)。直接源码严格检查及 VM/WBC/Native 各4/4，包括增量末 token 与全量因果末 token 数值一致；另一个本地公共入口样例分别通过 Source VM/WBC/Native 各 1/1；包入口与样例严格所有权检查零诊断。未下载真实模型权重或语音数据，未验证其他平台、安装、音质或吞吐量。
 
 `RunDecoderStack` 真正组合纯 Wang CPU 有界 decoder：token Gather、最多 128 个有序调用方持有的单头无 bias 参考层、最终 RMSNorm 及独立词表 Dense logits。通过显式公开模块类型构造 `DecoderStack.DecoderGeometry`、`TransformerBlock.BlockWeights`。全图形状、逻辑元素、累计乘加预算预检，晚期拒绝无部分 logits。实际官方 Wang1.1.0 macOS ARM64 CWANG=0 严格所有权 41 函数/7 模块/零诊断，合成用例分别 VM/WBC/Native 各 3/3。另一个不同的两层单 token 本地公共入口样例分别通过 Source VM/WBC/Native 各 1/1，包入口 228 函数/17 模块和样例 233/18，严格所有权零诊断；验证独立数值及 157 元素/68 乘加项预算和少一元素拒绝。详见 [decoder stack](docs/DecoderStack.md)。尚未实现实际训练模型、tokenizer/权重映射、增量 GQA/KV 生命周期、生成语音或其他平台验收。
+
+## Agent 本地批量规划 CLI
+
+详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：
+
+```sh
+CWANG=0 wang run cli/Main.wang -- capabilities
+CWANG=0 wang run cli/Main.wang -- plan cli/examples/Batch.example.json
+CWANG=0 wang build-bin cli/Main.wang --backend native --no-plugins -o build-native
+./build-native/wang-tts plan cli/examples/Batch.example.json
+```
+
+请使用自己专用的新输出目录。CLI 只读取明确提供的有界本地清单，重复 ID、非法格式、预算超限和不支持的命令原子拒绝；输出结构化任务计划及确定性的非保密条件指纹，不输出台词或音色描述。不执行语音合成、ASR、模型推理或联网。实际 Wang 1.1.0 macOS ARM64 CWANG=0：12 项模块增量测试、9 项真实源码 CLI 进程通过，另一次原生 Mach-O 可执行文件构建及 6 项独立原生进程验收通过，输出 JSON 与源码逐字节一致，退出码也一致。临时二进制已清理，未发布可执行程序、安装或验证其他平台及真实语音。
