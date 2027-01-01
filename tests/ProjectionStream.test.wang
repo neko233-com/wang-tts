@@ -1,0 +1,75 @@
+import "../src/ProjectionStream.wang" as Stream;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn Four(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result=Pair(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Prefix(header: string) -> bytes {
+    const raw=header.AsBytes(); const result=Bytes.New(raw.Len()+8); var length=raw.Len();
+    for i in 0..8 { result[i]=length%256; length/=256; }
+    for i in 0..raw.Len() { result[i+8]=raw[i]; }
+    return result;
+}
+fn OnesF16(size: int32) -> bytes {
+    const result=Bytes.New(size*2);
+    for i in 0..size { result[i*2+1]=60; }
+    return result;
+}
+@Test
+fn OwnedInputsAtomicRetryAndCompleteOutput() {
+    const prefix=Prefix(r#"{"w":{"dtype":"F16","shape":[3,2],"data_offsets":[0,12]}}"#);
+    const start=prefix.Len() as int64;
+    const input=Four(2.0,-1.0,1.0,3.0);
+    const s=Stream.BeginProjection(prefix,start+12,"w",input,2,2,3,4096,1,18,12,8);
+    Assert(s.Ok); AssertEq(s.NextColumn,0); AssertEq(s.WorkDone,0);
+    input.Set(0,100.0); prefix[8]=0; // independent copies in session
+    const noBias: List<float64> = List.New();
+    const firstRaw=Crypto.HexDecodeBytes("003c0040");
+    AssertEq(s.AppendWindow(start+1,firstRaw,noBias,1),"Decode:WindowExtentMismatch");
+    AssertEq(s.NextColumn,0); AssertEq(s.WorkDone,0); AssertEq(s.Output.Get(0),0.0);
+    AssertEq(s.Finish().Code,"ProjectionIncomplete");
+    AssertEq(s.AppendWindow(start,firstRaw,noBias,1),"");
+    AssertEq(s.NextColumn,1); AssertEq(s.WorkDone,4); AssertEq(s.Output.Get(0),0.0); AssertEq(s.Output.Get(3),7.0);
+    AssertEq(s.AppendWindow(start+4,Crypto.HexDecodeBytes("004200440045007c"),noBias,2),"Decode:NonFiniteWeight");
+    AssertEq(s.NextColumn,1); AssertEq(s.WorkDone,4); AssertEq(s.Output.Get(1),0.0); AssertEq(s.Output.Get(3),7.0);
+    AssertEq(s.Finish().Values.Len(),0);
+    AssertEq(s.AppendWindow(start+4,Crypto.HexDecodeBytes("0042004400450046"),noBias,2),"");
+    AssertEq(s.NextColumn,3); AssertEq(s.WorkDone,12);
+    const result=s.Finish(); Assert(result.Ok); AssertEq(result.Rows,2); AssertEq(result.Columns,3); AssertEq(result.Values.Len(),6);
+    AssertEq(result.Values.Get(0),0.0); AssertEq(result.Values.Get(1),2.0); AssertEq(result.Values.Get(2),4.0);
+    AssertEq(result.Values.Get(3),7.0); AssertEq(result.Values.Get(4),15.0); AssertEq(result.Values.Get(5),23.0);
+    result.Values.Set(0,99.0);
+    AssertEq(s.Finish().Values.Get(0),0.0);
+    AssertEq(s.AppendWindow(start,firstRaw,noBias,1),"ProjectionComplete");
+}
+@Test
+fn TwoSlicesComplete4097OutputColumns() {
+    const prefix=Prefix(r#"{"wide":{"dtype":"F16","shape":[4097,2],"data_offsets":[0,16388]}}"#);
+    const start=prefix.Len() as int64;
+    const s=Stream.BeginProjection(prefix,start+16388,"wide",Pair(1.0,2.0),1,2,4097,4096,1,10246,8194,4098);
+    Assert(s.Ok);
+    const noBias: List<float64> = List.New();
+    AssertEq(s.AppendWindow(start,Bytes.New(0),noBias,4097),"WorkBudget");
+    AssertEq(s.NextColumn,0);
+    AssertEq(s.AppendWindow(start,OnesF16(4096),noBias,2048),""); AssertEq(s.NextColumn,2048); AssertEq(s.WorkDone,4096);
+    AssertEq(s.Finish().Code,"ProjectionIncomplete");
+    AssertEq(s.AppendWindow(start+8192,OnesF16(4098),noBias,2049),"");
+    AssertEq(s.NextColumn,4097); AssertEq(s.WorkDone,8194);
+    const result=s.Finish(); Assert(result.Ok); AssertEq(result.Values.Len(),4097);
+    for i in 0..4097 { AssertEq(result.Values.Get(i),3.0); }
+}
+@Test
+fn InitialCapsAndTamperedCursorRefuse() {
+    const prefix=Prefix(r#"{"w":{"dtype":"F16","shape":[3,2],"data_offsets":[0,12]}}"#); const start=prefix.Len() as int64;
+    const input=Pair(1.0,2.0); const noBias: List<float64> = List.New();
+    const work=Stream.BeginProjection(prefix,start+12,"w",input,1,2,3,4096,1,8,5,4);
+    Assert(!work.Ok); AssertEq(work.Code,"TotalWorkBudget");
+    const cap=Stream.BeginProjection(prefix,start+12,"w",input,1,2,3,4096,1,7,6,4);
+    Assert(!cap.Ok); AssertEq(cap.Code,"ElementBudget");
+    const tile=Stream.BeginProjection(prefix,start+12,"w",input,1,2,3,4096,1,8,6,1);
+    Assert(!tile.Ok); AssertEq(tile.Code,"TileWorkBudget");
+    const s=Stream.BeginProjection(prefix,start+12,"w",input,1,2,3,4096,1,8,6,4);
+    Assert(s.Ok);
+    s.NextColumn=1; // caller-owned public state damaged inconsistently
+    AssertEq(s.AppendWindow(start,OnesF16(2),noBias,1),"InvalidState");
+    AssertEq(s.Finish().Code,"InvalidState");
+}

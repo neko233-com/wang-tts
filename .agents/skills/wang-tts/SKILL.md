@@ -67,6 +67,8 @@ Use `PlanQwen3TtsWeights` only as a fixed source-derived named shape/range plan,
 
 Use `DenseRowTile` or `DenseFromSafeTensorWindow` for one caller-supplied bounded row tile, optional `AssembleDenseTiles` requires exact ordered coverage with no gaps/overlaps and bounded complete output. Prefix/range checks are not authority for bytes from a real file; independently verify actual artifact identity and stable ranges. Never allocate whole model weights or claim model execution from these synthetic scalar numerics. See docs/TiledDense.md.
 
+Use `BeginProjection` for a caller-owned bounded projection session; deliver explicit contiguous raw row windows in order through `AppendWindow`, optionally with per-window bias. Only successful tiles update state; call `Finish` for a fresh complete result. Never mutate public session fields; fail closed on inconsistency, and treat byte provenance and file IO separately. See docs/ProjectionStream.md.
+
 For future real local Qwen-style author-once character conditioning and independent quality acceptance, read PLAN's original Mandarin fixture/variant-capability/invalidation/weight-license section. Do not treat reusable reference metadata as actual voice synthesis or consent, and never let the generator grade its own correctness.
 
 ## Agent CLI planning workflow

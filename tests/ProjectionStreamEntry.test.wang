@@ -1,0 +1,22 @@
+import "../src/Lib.wang" as WangTts;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn One(a: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); return result; }
+fn Prefix() -> bytes {
+    const header=r#"{"w":{"dtype":"BF16","shape":[3,2],"data_offsets":[0,12]}}"#.AsBytes();
+    const output=Bytes.New(header.Len()+8); var length=header.Len();
+    for i in 0..8 { output[i]=length%256; length/=256; }
+    for i in 0..header.Len() { output[i+8]=header[i]; }
+    return output;
+}
+@Test
+fn ProjectionStreamPackageEntry() {
+    const prefix=Prefix(); const start=prefix.Len() as int64;
+    const s=WangTts.BeginProjection(prefix,start+12,"w",Pair(2.0,-1.0),1,2,3,4096,1,13,6,4);
+    Assert(s.Ok); AssertEq(s.NextColumn,0);
+    AssertEq(s.AppendWindow(start,Crypto.HexDecodeBytes("803f0040"),One(1.0),1),"");
+    AssertEq(s.NextColumn,1); AssertEq(s.WorkDone,2); AssertEq(s.Finish().Code,"ProjectionIncomplete");
+    AssertEq(s.AppendWindow(start+4,Crypto.HexDecodeBytes("004000000000803f"),Pair(0.5,-0.5),2),"");
+    AssertEq(s.NextColumn,3); AssertEq(s.WorkDone,6);
+    const result=s.Finish(); Assert(result.Ok); AssertEq(result.Columns,3); AssertEq(result.Values.Len(),3);
+    AssertEq(result.Values.Get(0),1.0); AssertEq(result.Values.Get(1),4.5); AssertEq(result.Values.Get(2),-1.5);
+}

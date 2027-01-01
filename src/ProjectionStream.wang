@@ -1,0 +1,137 @@
+// Caller-owned sequential projection session: retain input/output, not full weights.
+// Each append validates an explicit raw row window and commits only on success.
+import "./SafeTensor.wang" as SafeTensor;
+import "./TiledDense.wang" as Tiled;
+fn FiniteValue(value: float64) -> bool {
+    if (value!=value) { return false; }
+    return value>=-1000000000000.0 && value<=1000000000000.0;
+}
+fn BadResult(code: string) -> Tiled.DenseTileResult {
+    return new Tiled.DenseTileResult { Ok:false, Code:code, Rows:0, TotalColumns:0, FirstColumn:0, Columns:0, Values:List.New() };
+}
+pub class ProjectionSession {
+    Ok: bool;
+    Code: string;
+    Prefix: bytes;
+    LogicalFileBytes: int64;
+    TensorName: string;
+    Input: List<float64>;
+    Output: List<float64>;
+    Rows: int32;
+    InputFeatures: int32;
+    TotalColumns: int64;
+    NextColumn: int64;
+    WorkDone: int64;
+    MaxElements: int64;
+    MaxTotalWork: int64;
+    MaxTileWork: int64;
+    MaxHeaderBytes: int32;
+    MaxTensors: int32;
+
+    fn StateCode() -> string {
+        if (!self.Ok) { if (self.Code=="") { return "InvalidState"; } return self.Code; }
+        if (self.Code!="" || self.Rows<1 || self.Rows>4096 || self.InputFeatures<1 || self.InputFeatures>65536 ||
+            self.TotalColumns<1 || self.TotalColumns>1048576 || self.NextColumn<0 || self.NextColumn>self.TotalColumns ||
+            self.MaxElements<1 || self.MaxElements>1048576 || self.MaxTotalWork<1 || self.MaxTotalWork>1073741824 ||
+            self.MaxTileWork<1 || self.MaxTileWork>16777216 || self.MaxHeaderBytes<2 || self.MaxHeaderBytes>1048576 ||
+            self.MaxTensors<1 || self.MaxTensors>4096 || self.Prefix.Len()<10 ||
+            self.Prefix.Len() as int64>self.MaxHeaderBytes as int64+8 || self.LogicalFileBytes<self.Prefix.Len() as int64) { return "InvalidState"; }
+        const inputElements=self.Rows as int64*self.InputFeatures as int64;
+        const outputElements=self.Rows as int64*self.TotalColumns;
+        const totalWork=inputElements*self.TotalColumns;
+        if (inputElements+2*outputElements>self.MaxElements || inputElements+outputElements+self.InputFeatures as int64+self.Rows as int64>self.MaxElements || inputElements>self.MaxTileWork || self.Input.Len() as int64!=inputElements ||
+            self.Output.Len() as int64!=outputElements || totalWork>self.MaxTotalWork ||
+            self.WorkDone!=inputElements*self.NextColumn) { return "InvalidState"; }
+        return "";
+    }
+    // Exact contiguous next output slice. Failures leave state unchanged.
+    // Caller supplies stable bytes from the independently authenticated artifact.
+    pub fn AppendWindow(absoluteOffset: int64,weightBytes: bytes,biasTile: List<float64>,tileRows: int32) -> string {
+        const state=self.StateCode();
+        if (state!="") { return state; }
+        if (self.NextColumn==self.TotalColumns) { return "ProjectionComplete"; }
+        if (tileRows<1 || tileRows as int64>self.TotalColumns-self.NextColumn) { return "InvalidTileExtent"; }
+        const work=self.Rows as int64*self.InputFeatures as int64*tileRows as int64;
+        if (work>self.MaxTileWork || work>self.MaxTotalWork-self.WorkDone) { return "WorkBudget"; }
+        // Persistent complete output is separately counted, while the input
+        // is the same owned list passed to TiledDense (not copied per slice).
+        const activeBudget=self.MaxElements-self.Output.Len() as int64;
+        const tile=Tiled.DenseFromSafeTensorWindow(self.Prefix,self.LogicalFileBytes,self.TensorName,absoluteOffset,weightBytes,
+            self.Input,biasTile,self.Rows,self.InputFeatures,self.TotalColumns,self.NextColumn,tileRows,
+            self.MaxHeaderBytes,self.MaxTensors,activeBudget,self.MaxTileWork);
+        if (!tile.Ok) { return tile.Code; }
+        if (tile.Code!="" || tile.Rows!=self.Rows || tile.TotalColumns!=self.TotalColumns ||
+            tile.FirstColumn!=self.NextColumn || tile.Columns!=tileRows ||
+            tile.Values.Len() as int64!=self.Rows as int64*tileRows as int64) { return "TileReceiptMismatch"; }
+        // Commit only after the whole local numerical tile succeeded.
+        for row in 0..self.Rows {
+            for column in 0..tileRows {
+                const target=(row as int64*self.TotalColumns+self.NextColumn+column as int64) as int32;
+                self.Output.Set(target,tile.Values.Get(row*tileRows+column));
+            }
+        }
+        self.NextColumn+=tileRows as int64;
+        self.WorkDone+=work;
+        return "";
+    }
+    // Final output is independent owned storage. Partial sessions never return
+    // an apparent complete output. The session can be inspected/retried by its
+    // owning caller, but public fields are not authentication or provenance.
+    pub fn Finish() -> Tiled.DenseTileResult {
+        const state=self.StateCode();
+        if (state!="") { return BadResult(state); }
+        if (self.NextColumn!=self.TotalColumns) { return BadResult("ProjectionIncomplete"); }
+        const output: List<float64> = List.New();
+        for i in 0..self.Output.Len() {
+            const value=self.Output.Get(i);
+            if (!FiniteValue(value)) { return BadResult("InvalidStateValue"); }
+            output.Push(value);
+        }
+        return new Tiled.DenseTileResult { Ok:true, Code:"", Rows:self.Rows, TotalColumns:self.TotalColumns, FirstColumn:0,
+            Columns:self.TotalColumns as int32, Values:output };
+    }
+}
+fn Denied(code: string) -> ProjectionSession {
+    return new ProjectionSession { Ok:false, Code:code, Prefix:Bytes.New(0), LogicalFileBytes:0, TensorName:"",
+        Input:List.New(), Output:List.New(), Rows:0, InputFeatures:0, TotalColumns:0, NextColumn:0, WorkDone:0,
+        MaxElements:0, MaxTotalWork:0, MaxTileWork:0, MaxHeaderBytes:0, MaxTensors:0 };
+}
+// Admit geometry, complete work budget and exact row-major tensor shape.
+// Own an independent prefix/input copy; no actual file or payload read.
+pub fn BeginProjection(prefix: bytes,logicalFileBytes: int64,tensorName: string,input: List<float64>,rows: int32,inputFeatures: int32,
+    totalColumns: int64,maxHeaderBytes: int32,maxTensors: int32,maxElements: int64,maxTotalWork: int64,maxTileWork: int64) -> ProjectionSession {
+    if (rows<1 || rows>4096 || inputFeatures<1 || inputFeatures>65536 || totalColumns<1 || totalColumns>1048576 ||
+        maxElements<1 || maxElements>1048576 || maxTotalWork<1 || maxTotalWork>1073741824 ||
+        maxTileWork<1 || maxTileWork>16777216) { return Denied("InvalidGeometryOrBudget"); }
+    const inputElements=rows as int64*inputFeatures as int64;
+    const outputElements=rows as int64*totalColumns;
+    if (inputElements+2*outputElements>maxElements || inputElements+outputElements+inputFeatures as int64+rows as int64>maxElements) { return Denied("ElementBudget"); }
+    if (inputElements>maxTileWork) { return Denied("TileWorkBudget"); }
+    if (inputElements*totalColumns>maxTotalWork) { return Denied("TotalWorkBudget"); }
+    if (input.Len() as int64!=inputElements) { return Denied("InvalidInputExtent"); }
+    const layout=SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);
+    if (!layout.Ok) { return Denied("Header:"+layout.Code); }
+    var found=false;
+    for i in 0..layout.Tensors.Len() {
+        const tensor=layout.Tensors.Get(i);
+        if (tensor.Name==tensorName) {
+            if (tensor.Shape.Len()!=2 || tensor.Shape.Get(0)!=totalColumns || tensor.Shape.Get(1)!=inputFeatures as int64) { return Denied("TensorShape"); }
+            if (tensor.Dtype!="F32" && tensor.Dtype!="F16" && tensor.Dtype!="BF16") { return Denied("UnsupportedDtype"); }
+            found=true;
+        }
+    }
+    if (!found) { return Denied("TensorNotFound"); }
+    const ownedInput: List<float64> = List.New();
+    for i in 0..input.Len() {
+        const value=input.Get(i);
+        if (!FiniteValue(value)) { return Denied("InvalidInputValue"); }
+        ownedInput.Push(value);
+    }
+    const ownedPrefix=Bytes.New(prefix.Len());
+    for i in 0..prefix.Len() { ownedPrefix[i]=prefix[i]; }
+    const output: List<float64> = List.New();
+    for i in 0..(outputElements as int32) { output.Push(0.0); }
+    return new ProjectionSession { Ok:true, Code:"", Prefix:ownedPrefix, LogicalFileBytes:logicalFileBytes, TensorName:tensorName,
+        Input:ownedInput, Output:output, Rows:rows, InputFeatures:inputFeatures, TotalColumns:totalColumns, NextColumn:0, WorkDone:0,
+        MaxElements:maxElements, MaxTotalWork:maxTotalWork, MaxTileWork:maxTileWork, MaxHeaderBytes:maxHeaderBytes, MaxTensors:maxTensors };
+}

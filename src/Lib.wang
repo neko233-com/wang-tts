@@ -17,6 +17,7 @@ import "./GroupedTransformerBlock.wang" as GroupedTransformerBlock;
 import "./MultimodalRotaryPhase.wang" as MultimodalRotaryPhase;
 import "./QwenTtsWeightPlan.wang" as QwenTtsWeightPlan;
 import "./TiledDense.wang" as TiledDense;
+import "./ProjectionStream.wang" as ProjectionStream;
 
 pub class VoiceProfile {
     Id: string;
@@ -248,4 +249,9 @@ pub fn DenseFromSafeTensorWindow(prefix: bytes, logicalFileBytes: int64, tensorN
 }
 pub fn AssembleDenseTiles(tiles: List<TiledDense.DenseTileResult>, rows: int32, totalOutput: int64, maxElements: int64) -> TiledDense.DenseTileResult {
     return TiledDense.AssembleDenseTiles(tiles,rows,totalOutput,maxElements);
+}
+
+// Begin a caller-owned ordered projection stream over explicit raw windows.
+pub fn BeginProjection(prefix: bytes, logicalFileBytes: int64, tensorName: string, input: List<float64>, rows: int32, inputFeatures: int32, totalColumns: int64, maxHeaderBytes: int32, maxTensors: int32, maxElements: int64, maxTotalWork: int64, maxTileWork: int64) -> ProjectionStream.ProjectionSession {
+    return ProjectionStream.BeginProjection(prefix,logicalFileBytes,tensorName,input,rows,inputFeatures,totalColumns,maxHeaderBytes,maxTensors,maxElements,maxTotalWork,maxTileWork);
 }
