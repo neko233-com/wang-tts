@@ -1,0 +1,140 @@
+// Strict bounded compact canonical table loader, separate from the NFC kernel.
+// A caller-supplied digest proves exact bytes, not UCD completeness.
+import "./CanonicalNfc.wang" as Nfc;
+import Utf8;
+
+pub class CanonicalTableLoadResult {
+    Ok: bool;
+    Code: string;
+    Table: Nfc.CanonicalNfcTable;
+    CombiningCount: int32;
+    DecompositionCount: int32;
+    CompositionCount: int32;
+    RawSha256: string;
+}
+fn EmptyTable() -> Nfc.CanonicalNfcTable {
+    return new Nfc.CanonicalNfcTable { Profile:"UnicodeCanonicalTable1", CombiningClasses:Map.New(), Decompositions:Map.New(), Compositions:Map.New() };
+}
+fn LoadFailure(code: string) -> CanonicalTableLoadResult {
+    return new CanonicalTableLoadResult { Ok:false, Code:code, Table:EmptyTable(), CombiningCount:0, DecompositionCount:0, CompositionCount:0, RawSha256:"" };
+}
+fn DigestValid(text: string) -> bool {
+    if (text.Len()!=64) { return false; }
+    const raw=text.AsBytes();
+    if (raw.Len()!=64) { return false; }
+    for i in 0..64 {
+        const b=raw[i];
+        if (!((b>=48 && b<=57) || (b>=97 && b<=102))) { return false; }
+    }
+    return true;
+}
+fn RawDigest(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes();
+    const encoded=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { encoded[i*2]=digits[data[i]/16]; encoded[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(encoded.AsString());
+}
+fn Decimal(data: bytes,offset: int32,count: int32) -> int32 {
+    if (offset<0 || count<1 || count>4 || offset>data.Len()-count) { return -1; }
+    var value=0;
+    for i in 0..count {
+        const b=data[offset+i];
+        if (b<48 || b>57) { return -1; }
+        value=value*10+(b as int32)-48;
+    }
+    return value;
+}
+fn HexScalar(data: bytes,offset: int32) -> int32 {
+    if (offset<0 || offset>data.Len()-6) { return -1; }
+    var value=0;
+    for i in 0..6 {
+        const b=data[offset+i]; var digit=-1;
+        if (b>=48 && b<=57) { digit=(b as int32)-48; }
+        else if (b>=65 && b<=70) { digit=(b as int32)-55; }
+        if (digit<0) { return -1; }
+        value=value*16+digit;
+    }
+    if (value>1114111 || (value>=55296 && value<=57343)) { return -1; }
+    return value;
+}
+fn DashSix(data: bytes,offset: int32) -> bool {
+    if (offset<0 || offset>data.Len()-6) { return false; }
+    for i in 0..6 { if (data[offset+i]!=45) { return false; } }
+    return true;
+}
+fn LineEnd(data: bytes,start: int32) -> int32 {
+    var end=start;
+    while (end<data.Len() && data[end]!=10) { end+=1; }
+    return end;
+}
+fn LogicalEnd(data: bytes,start: int32,end: int32) -> int32 {
+    if (end<data.Len() && end>start && data[end-1]==13) { return end-1; }
+    return end;
+}
+fn PrefixMatches(data: bytes,prefix: bytes) -> bool {
+    if (data.Len()<prefix.Len()) { return false; }
+    for i in 0..prefix.Len() { if (data[i]!=prefix[i]) { return false; } }
+    return true;
+}
+// Header: WANG-NFC-TABLE-1 TAB 18.0.0 TAB dddd TAB dddd TAB dddd.
+// C TAB HHHHHH TAB ddd; D TAB HHHHHH TAB HHHHHH TAB HHHHHH|------ TAB 0|1.
+// C and D scalar keys sorted strictly within their groups. Only LF/CRLF
+// line endings are admitted, optional final newline. Raw SHA binds bytes.
+pub fn LoadCanonicalCompactTable(data: bytes,expectedRawSha256: string,maxBytes: int32) -> CanonicalTableLoadResult {
+    if (maxBytes<1 || maxBytes>262144 || data.Len()<1 || data.Len()>maxBytes || !DigestValid(expectedRawSha256)) {
+        return LoadFailure("InvalidBudgetOrDigest");
+    }
+    const digest=RawDigest(data);
+    if (digest!=expectedRawSha256) { return LoadFailure("DigestMismatch"); }
+    const prefix="WANG-NFC-TABLE-1\t18.0.0\t".AsBytes();
+    const headerEnd=LineEnd(data,0);
+    const logical=LogicalEnd(data,0,headerEnd);
+    const base=prefix.Len();
+    if (logical!=base+14 || !PrefixMatches(data,prefix) || data[base+4]!=9 || data[base+9]!=9) { return LoadFailure("Header"); }
+    const cCount=Decimal(data,base,4); const dCount=Decimal(data,base+5,4); const pCount=Decimal(data,base+10,4);
+    if (cCount<0 || cCount>8192 || dCount<0 || dCount>8192 || pCount<0 || pCount>dCount) { return LoadFailure("HeaderCounts"); }
+    const classes: Map<int32,int32> = Map.New();
+    const decompositions: Map<int32,string> = Map.New();
+    const compositions: Map<int64,int32> = Map.New();
+    var pos=headerEnd;
+    if (pos<data.Len()) { pos+=1; }
+    var lastC=-1; var lastD=-1; var stage=0;
+    while (pos<data.Len()) {
+        const end=LineEnd(data,pos); const stop=LogicalEnd(data,pos,end); const length=stop-pos;
+        if (length<1) { return LoadFailure("EmptyRecord"); }
+        const kind=data[pos];
+        if (kind==67) {
+            if (stage!=0 || length!=12 || data[pos+1]!=9 || data[pos+8]!=9 || classes.Len()>=cCount) { return LoadFailure("CombiningRecord"); }
+            const point=HexScalar(data,pos+2); const ccc=Decimal(data,pos+9,3);
+            if (point<0 || point<=lastC || ccc<1 || ccc>255) { return LoadFailure("CombiningRecord"); }
+            classes.Set(point,ccc); lastC=point;
+        }
+        else if (kind==68) {
+            stage=1;
+            if (classes.Len()!=cCount || length!=24 || data[pos+1]!=9 || data[pos+8]!=9 || data[pos+15]!=9 || data[pos+22]!=9 || decompositions.Len()>=dCount) {
+                return LoadFailure("DecompositionRecord");
+            }
+            const point=HexScalar(data,pos+2); const first=HexScalar(data,pos+9);
+            const second=HexScalar(data,pos+16); const singleton=DashSix(data,pos+16);
+            const eligible=data[pos+23];
+            if (point<0 || point<=lastD || first<0 || first==point || (point>=44032 && point<=55203) ||
+                (!singleton && (second<0 || second==point)) || (eligible!=48 && eligible!=49) || (singleton && eligible!=48)) {
+                return LoadFailure("DecompositionRecord");
+            }
+            var decoded=Utf8.encode(first).AsString();
+            if (!singleton) { decoded+=Utf8.encode(second).AsString(); }
+            decompositions.Set(point,decoded); lastD=point;
+            if (eligible==49) {
+                if (classes.Has(first) || classes.Has(point) || compositions.Len()>=pCount) { return LoadFailure("CompositionRecord"); }
+                const key=Nfc.CanonicalCompositionKey(first,second);
+                if (key<0 || compositions.Has(key)) { return LoadFailure("CompositionRecord"); }
+                compositions.Set(key,point);
+            }
+        }
+        else { return LoadFailure("RecordKind"); }
+        pos=end;
+        if (pos<data.Len()) { pos+=1; }
+    }
+    if (classes.Len()!=cCount || decompositions.Len()!=dCount || compositions.Len()!=pCount) { return LoadFailure("RecordCounts"); }
+    return new CanonicalTableLoadResult { Ok:true, Code:"", Table:new Nfc.CanonicalNfcTable { Profile:"UnicodeCanonicalTable1", CombiningClasses:classes, Decompositions:decompositions, Compositions:compositions }, CombiningCount:cCount, DecompositionCount:dCount, CompositionCount:pCount, RawSha256:digest };
+}

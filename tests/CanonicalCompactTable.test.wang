@@ -1,0 +1,62 @@
+import "../src/CanonicalCompactTable.wang" as Compact;
+import "../src/CanonicalNfc.wang" as Nfc;
+import Utf8;
+import FileSystem;
+
+fn Cp(point: int32) -> string { return Utf8.encode(point).AsString(); }
+fn LfFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0002\nC\t000300\t230\nC\t00030A\t230\nC\t000315\t232\nD\t0000C5\t000041\t00030A\t1\nD\t0000E0\t000061\t000300\t1\nD\t00212B\t0000C5\t------\t0\n".AsBytes(); }
+fn CrlfFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0002\r\nC\t000300\t230\r\nC\t00030A\t230\r\nC\t000315\t232\r\nD\t0000C5\t000041\t00030A\t1\r\nD\t0000E0\t000061\t000300\t1\r\nD\t00212B\t0000C5\t------\t0\r\n".AsBytes(); }
+fn DuplicateFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0002\nC\t000300\t230\nC\t000300\t230\nC\t000315\t232\nD\t0000C5\t000041\t00030A\t1\nD\t0000E0\t000061\t000300\t1\nD\t00212B\t0000C5\t------\t0\n".AsBytes(); }
+fn SurrogateFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0002\nC\t000300\t230\nC\t00030A\t230\nC\t000315\t232\nD\t0000C5\t000041\t00030A\t1\nD\t0000E0\t000061\t000300\t1\nD\t00D800\t0000C5\t------\t0\n".AsBytes(); }
+fn CountsFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0003\nC\t000300\t230\nC\t00030A\t230\nC\t000315\t232\nD\t0000C5\t000041\t00030A\t1\nD\t0000E0\t000061\t000300\t1\nD\t00212B\t0000C5\t------\t0\n".AsBytes(); }
+fn KindFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0002\nX\t000300\t230\nC\t00030A\t230\nC\t000315\t232\nD\t0000C5\t000041\t00030A\t1\nD\t0000E0\t000061\t000300\t1\nD\t00212B\t0000C5\t------\t0\n".AsBytes(); }
+fn BareFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0002\rC\t000300\t230\nC\t00030A\t230\nC\t000315\t232\nD\t0000C5\t000041\t00030A\t1\nD\t0000E0\t000061\t000300\t1\nD\t00212B\t0000C5\t------\t0\n".AsBytes(); }
+fn PairFixture() -> bytes { return "WANG-NFC-TABLE-1\t18.0.0\t0003\t0003\t0002\nC\t000300\t230\nC\t00030A\t230\nC\t000315\t232\nD\t0000C5\t000041\t00030A\t1\nD\t0000E0\t000041\t00030A\t1\nD\t00212B\t0000C5\t------\t0\n".AsBytes(); }
+@Test
+fn CompactLfAndCrlf() {
+    const a=Compact.LoadCanonicalCompactTable(LfFixture(),"74de71a103cd71c615e83378af855f2b282df6702022ea0a4cb5d47286d2fc89",153);
+    Assert(a.Ok); AssertEq(3,a.CombiningCount); AssertEq(3,a.DecompositionCount); AssertEq(2,a.CompositionCount);
+    const b=Compact.LoadCanonicalCompactTable(CrlfFixture(),"03c66d73edad604716c2cbbf7d1d81c91d3bae81cad9d79b31af2b9e624552f5",160);
+    Assert(b.Ok); AssertEq(3,b.CombiningCount); AssertEq(3,b.DecompositionCount); AssertEq(2,b.CompositionCount);
+    const n=Nfc.NormalizeCanonicalWithTable(a.Table,Cp(8491)+"a"+Cp(789)+Cp(768),64,32,128);
+    Assert(n.Ok); AssertEq(Cp(197)+Cp(224)+Cp(789),n.Text);
+    const m=Nfc.NormalizeCanonicalWithTable(b.Table,Cp(8491),64,32,128);
+    Assert(m.Ok); AssertEq(Cp(197),m.Text);
+}
+@Test
+fn CompactStrictRefusals() {
+    const budget=Compact.LoadCanonicalCompactTable(LfFixture(),"74de71a103cd71c615e83378af855f2b282df6702022ea0a4cb5d47286d2fc89",152);
+    Assert(!budget.Ok); AssertEq("InvalidBudgetOrDigest",budget.Code);
+    const digest=Compact.LoadCanonicalCompactTable(LfFixture(),"03c66d73edad604716c2cbbf7d1d81c91d3bae81cad9d79b31af2b9e624552f5",153);
+    Assert(!digest.Ok); AssertEq("DigestMismatch",digest.Code);
+    const duplicate=Compact.LoadCanonicalCompactTable(DuplicateFixture(),"ee0b59ae91eab77a216529de2eb3d59f5496a4a2d9636cd8d86d35107a186379",153);
+    Assert(!duplicate.Ok); AssertEq("CombiningRecord",duplicate.Code);
+    const surrogate=Compact.LoadCanonicalCompactTable(SurrogateFixture(),"b32967f4bc845b8a9d832e0484f6e5ecf423a6c571e528f67319145741e81a95",153);
+    Assert(!surrogate.Ok); AssertEq("DecompositionRecord",surrogate.Code);
+    const counts=Compact.LoadCanonicalCompactTable(CountsFixture(),"2e3beb4173f422e7fb5b05121ce83a3ed1cde400cf37589a8a7011c011b67ac1",153);
+    Assert(!counts.Ok); AssertEq("RecordCounts",counts.Code);
+    const kind=Compact.LoadCanonicalCompactTable(KindFixture(),"099fe57997ebde1d6d75a15d70d341f4a742064e1e31d316e57a3521e9ced1d7",153);
+    Assert(!kind.Ok); AssertEq("RecordKind",kind.Code);
+    const bare=Compact.LoadCanonicalCompactTable(BareFixture(),"8451530cfe7ebbd3b98c0b53e0113ca54c68e6c9303dfbfd4ff4a40e121d1ecd",153);
+    Assert(!bare.Ok); AssertEq("Header",bare.Code);
+    const pair=Compact.LoadCanonicalCompactTable(PairFixture(),"b37a614f40072bde8f6d8e5afdf079b8fefaa8c4528d54a2e31492b214290442",153);
+    Assert(!pair.Ok); AssertEq("CompositionRecord",pair.Code);
+    AssertEq(0,pair.Table.CombiningClasses.Len()); AssertEq(0,pair.Table.Decompositions.Len()); AssertEq(0,pair.Table.Compositions.Len());
+}
+fn CheckVector(table: Nfc.CanonicalNfcTable,raw: string,expected: string) {
+    const n=Nfc.NormalizeCanonicalWithTable(table,raw,64,32,256);
+    Assert(n.Ok); AssertEq(expected,n.Text);
+}
+@Test
+fn FullUnicode18OfficialSelectedVectors() {
+    const input=FileSystem.read_byte_buf_limited("data/Unicode18Canonical.tsv",65090);
+    Assert(input.ok);
+    const a=Compact.LoadCanonicalCompactTable(input.data,"4e06fa5909f3bfc4c7a9cd5b847780193fe2706bfa45cad66ff3b597eb5c7732",65090);
+    Assert(a.Ok); AssertEq(1002,a.CombiningCount); AssertEq(2081,a.DecompositionCount); AssertEq(961,a.CompositionCount);
+    CheckVector(a.Table,Cp(7690)+Cp(803),Cp(7692)+Cp(775));
+    CheckVector(a.Table,"D"+Cp(775)+Cp(803),Cp(7692)+Cp(775));
+    CheckVector(a.Table,Cp(8491),Cp(197));
+    CheckVector(a.Table,Cp(4352)+Cp(4449)+Cp(4520),Cp(44033));
+    CheckVector(a.Table,Cp(119134),Cp(119127)+Cp(119141));
+    CheckVector(a.Table,Cp(195101),Cp(173568));
+}
