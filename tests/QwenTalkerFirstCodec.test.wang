@@ -1,0 +1,115 @@
+import "../src/QwenTalkerFirstCodec.wang" as First;
+import "../src/QwenTalkerPrefill.wang" as Prefill;
+import "../src/VerifiedGroupedStack.wang" as Stack;
+import "../src/VerifiedGroupedLayer.wang" as Layer;
+import "../src/GroupedTransformerBlock.wang" as Block;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn Spec(name: string,digest: string) -> Layer.VerifiedLayerTensor {
+    const hashes: List<string> = List.New(); hashes.Push(digest);
+    return new Layer.VerifiedLayerTensor { Name:name, RangeSha256:hashes };
+}
+fn Fixture() -> Layer.VerifiedLayerFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    tensors.Push(Spec("inputNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("query","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("key","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("value","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("queryNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("keyNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("attentionOutput","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("gate","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("up","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("down","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    return new Layer.VerifiedLayerFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn Geometry() -> Block.GroupedBlockGeometry {
+    return new Block.GroupedBlockGeometry { Hidden:2, QueryHeads:1, KeyValueHeads:1, HeadFeatures:2,
+        FeedForward:2, RotaryFeatures:2, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+}
+fn Budget() -> Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:11, MaxWindowBytes:8, MaxElements:67,
+        MaxWork:32, MaxTileWork:4, MaxRawWeightBytes:144 };
+}
+fn Near(actual: float64,expected: float64) { Assert(Math.Abs(actual-expected)<0.00000001); }
+fn StackFileFixture(badHead: bool) -> Stack.VerifiedStackFile {
+    const layers: List<Layer.VerifiedLayerFile> = List.New(); layers.Push(Fixture()); layers.Push(Fixture());
+    var digest="83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895";
+    if (badHead) { digest="0000000000000000000000000000000000000000000000000000000000000000"; }
+    return new Stack.VerifiedStackFile { Layers:layers,
+        FinalNorm:Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"),
+        Head:Spec("query",digest) };
+}
+fn StackBudget() -> Stack.VerifiedStackBudget {
+    return new Stack.VerifiedStackBudget { LayerBudget:Budget(), MaxRetainedElements:104, MaxTotalWork:68, MaxTotalRawBytes:312 };
+}
+
+fn PrefillFixture() -> Prefill.QwenPrefillRows {
+    return new Prefill.QwenPrefillRows { Ok:true, Code:"", Rows:1, Hidden:2, Values:Pair(1.0,2.0), TrailingText:Pair(0.0,0.0), Work:0 };
+}
+fn PhaseFixture() -> First.TalkerPhaseGeometry {
+    return new First.TalkerPhaseGeometry { Theta:1000000.0, Temporal:1, Height:0, Width:0 };
+}
+fn TalkerLayer(index: int32) -> Layer.VerifiedLayerFile {
+    const root="talker.model.layers."+ToString(index)+".";
+    const d="83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895";
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    tensors.Push(Spec(root+"input_layernorm.weight",d)); tensors.Push(Spec(root+"self_attn.q_proj.weight",d));
+    tensors.Push(Spec(root+"self_attn.k_proj.weight",d)); tensors.Push(Spec(root+"self_attn.v_proj.weight",d));
+    tensors.Push(Spec(root+"self_attn.q_norm.weight",d)); tensors.Push(Spec(root+"self_attn.k_norm.weight",d));
+    tensors.Push(Spec(root+"self_attn.o_proj.weight",d)); tensors.Push(Spec(root+"post_attention_layernorm.weight",d));
+    tensors.Push(Spec(root+"mlp.gate_proj.weight",d)); tensors.Push(Spec(root+"mlp.up_proj.weight",d));
+    tensors.Push(Spec(root+"mlp.down_proj.weight",d));
+    return new Layer.VerifiedLayerFile { Path:"tests/fixtures/VerifiedGroupedLayer.absent", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn TalkerSpecs() -> Stack.VerifiedStackFile {
+    const layers: List<Layer.VerifiedLayerFile> = List.New();
+    for i in 0..28 { layers.Push(TalkerLayer(i)); }
+    const d="83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895";
+    return new Stack.VerifiedStackFile { Layers:layers, FinalNorm:Spec("talker.model.norm.weight",d),
+        Head:Spec("talker.codec_head.weight",d) };
+}
+@Test
+fn UnpaddedAxisPositionsAndExactCodecMask() {
+    const p=First.BuildUnpaddedTalkerAxes(2,7,9);
+    AssertEq(p.Len(),6);
+    for i in 0..3 { AssertEq(p.Get(i),7); AssertEq(p.Get(3+i),8); }
+    AssertEq(First.BuildUnpaddedTalkerAxes(2,7,8).Len(),0);
+    const logits: List<float64> = List.New();
+    for i in 0..10 { logits.Push(i as float64); }
+    const h: List<float64> = List.New(); h.Push(1.0); h.Push(2.0); h.Push(3.0); h.Push(4.0);
+    const result=First.SelectFirstCodecScores(logits,h,2,2,5,2,4,22);
+    Assert(result.Ok); AssertEq(result.Ids.Len(),3); AssertEq(result.Ids.Get(0),0); AssertEq(result.Ids.Get(1),1); AssertEq(result.Ids.Get(2),4);
+    Near(result.Scores.Get(0),5.0); Near(result.Scores.Get(1),6.0); Near(result.Scores.Get(2),9.0);
+    Near(result.LastHidden.Get(0),3.0); Near(result.LastHidden.Get(1),4.0);
+    AssertEq(First.SelectFirstCodecScores(logits,h,2,2,5,2,4,21).Code,"SelectionElementBudget");
+    AssertEq(First.SelectFirstCodecScores(logits,h,2,2,5,2,1,22).Code,"InvalidSelectionGeometry");
+    logits.Set(0,1000000000001.0);
+    const bad=First.SelectFirstCodecScores(logits,h,2,2,5,2,4,22);
+    AssertEq(bad.Code,"InvalidLogit"); AssertEq(bad.Ids.Len(),0); AssertEq(bad.Scores.Len(),0);
+}
+@Test
+fn ActualScaledPrefillToFirstCodecAndCache() {
+    const prefill=PrefillFixture();
+    const result=First.RunFirstCodecReference(prefill,StackFileFixture(false),Geometry(),PhaseFixture(),2,1,1,8,6,StackBudget());
+    Assert(result.Ok); AssertEq(result.Rows,1); AssertEq(result.Hidden,2); AssertEq(result.Ids.Len(),2); AssertEq(result.Ids.Get(1),1);
+    Near(result.Scores.Get(0),0.4880538368494766); Near(result.Scores.Get(1),1.3273294178514403);
+    Near(result.LastHidden.Get(1),1.3273294178514403);
+    AssertEq(result.Caches.Len(),2); Near(result.Caches.Get(0).Keys.Get(0),0.6324552158060206);
+    Near(result.Caches.Get(1).Values.Get(1),1.304050901961472);
+    AssertEq(prefill.Values.Get(1),2.0); AssertEq(prefill.TrailingText.Get(0),0.0);
+}
+@Test
+fn BridgeAtomicRefusalAndFixed06Profile() {
+    const prefill=PrefillFixture();
+    const bad=First.RunFirstCodecReference(prefill,StackFileFixture(true),Geometry(),PhaseFixture(),2,1,1,8,6,StackBudget());
+    AssertEq(bad.Code,"Stack:Head:WindowIdentityMismatch:0");
+    AssertEq(bad.Ids.Len(),0); AssertEq(bad.LastHidden.Len(),0); AssertEq(bad.Caches.Len(),0);
+    const budget=StackBudget(); budget.MaxRetainedElements=103;
+    AssertEq(First.RunFirstCodecReference(prefill,StackFileFixture(false),Geometry(),PhaseFixture(),2,1,1,8,6,budget).Code,"Stack:StackElementBudget");
+    AssertEq(First.RunFirstCodecReference(prefill,StackFileFixture(false),Geometry(),PhaseFixture(),2,1,1,8,5,StackBudget()).Code,"Phases:ElementBudget");
+    AssertEq(First.RunQwen3TtsBase06VerifiedFirstCodec(prefill,StackFileFixture(false),6,StackBudget()).Code,"ProfileLayerCount");
+    AssertEq(First.RunQwen3TtsBase06VerifiedFirstCodec(prefill,TalkerSpecs(),6,StackBudget()).Code,"InvalidPrefillOrSelection");
+}

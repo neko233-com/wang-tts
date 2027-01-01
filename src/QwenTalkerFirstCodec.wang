@@ -1,0 +1,138 @@
+// First Qwen talker codec score bridge, not a sampler or audio decoder.
+import "./QwenTalkerPrefill.wang" as Prefill;
+import "./VerifiedGroupedStack.wang" as Stack;
+import "./VerifiedGroupedLayer.wang" as Layer;
+import "./GroupedTransformerBlock.wang" as Block;
+import "./MultimodalRotaryPhase.wang" as Rope;
+
+pub class FirstCodecScores {
+    Ok: bool;
+    Code: string;
+    Rows: int32;
+    Hidden: int32;
+    Ids: List<int64>;
+    Scores: List<float64>;
+    LastHidden: List<float64>;
+    Caches: List<Stack.VerifiedStackCache>;
+}
+pub class TalkerPhaseGeometry {
+    Theta: float64;
+    Temporal: int32;
+    Height: int32;
+    Width: int32;
+}
+fn Failure(code: string) -> FirstCodecScores {
+    return new FirstCodecScores { Ok:false, Code:code, Rows:0, Hidden:0, Ids:List.New(), Scores:List.New(), LastHidden:List.New(), Caches:List.New() };
+}
+fn Finite(value: float64) -> bool {
+    if (value!=value) { return false; }
+    return value>=-1000000000000.0 && value<=1000000000000.0;
+}
+// Single unpadded sequence: all three axes are the same cumsum-1 index.
+// No padded/mixed batch or ICL positions claimed.
+pub fn BuildUnpaddedTalkerAxes(rows: int32,pastRows: int32,maxPosition: int32) -> List<int64> {
+    const positions: List<int64> = List.New();
+    if (rows<1 || rows>4096 || maxPosition<1 || maxPosition>65536 || pastRows<0 || pastRows>maxPosition-rows) { return positions; }
+    for i in 0..rows {
+        const p=(pastRows+i) as int64;
+        positions.Push(p); positions.Push(p); positions.Push(p);
+    }
+    return positions;
+}
+fn ValidSelection(vocabulary: int32,ordinary: int32,eos: int32) -> bool {
+    return vocabulary>=2 && vocabulary<=65536 && ordinary>=1 && ordinary<vocabulary && eos>=ordinary && eos<vocabulary;
+}
+// Take only final row and IDs [0,ordinary), plus the distinct EOS. Reserved
+// logits are never exposed as candidates. No -infinity, random choice or
+// repetition penalty. Validate all input logits, not just accepted IDs.
+pub fn SelectFirstCodecScores(logits: List<float64>,normalized: List<float64>,rows: int32,hidden: int32,
+    vocabulary: int32,ordinary: int32,eos: int32,maxElements: int64) -> FirstCodecScores {
+    if (!ValidSelection(vocabulary,ordinary,eos) || rows<1 || rows>4096 || hidden<1 || hidden>4096 ||
+        maxElements<1 || maxElements>16777216) { return Failure("InvalidSelectionGeometry"); }
+    const scoreN=rows as int64*vocabulary as int64;
+    const hiddenN=rows as int64*hidden as int64;
+    const count=ordinary as int64+1;
+    if (logits.Len() as int64!=scoreN || normalized.Len() as int64!=hiddenN) { return Failure("SelectionExtent"); }
+    if (scoreN+hiddenN+2*count+hidden as int64>maxElements) { return Failure("SelectionElementBudget"); }
+    for i in 0..logits.Len() { if (!Finite(logits.Get(i))) { return Failure("InvalidLogit"); } }
+    for i in 0..normalized.Len() { if (!Finite(normalized.Get(i))) { return Failure("InvalidHidden"); } }
+    const ids: List<int64> = List.New(); const values: List<float64> = List.New();
+    const last: List<float64> = List.New(); const start=(rows-1)*vocabulary;
+    for i in 0..ordinary { ids.Push(i as int64); values.Push(logits.Get(start+i)); }
+    ids.Push(eos as int64); values.Push(logits.Get(start+eos));
+    for i in 0..hidden { last.Push(normalized.Get((rows-1)*hidden+i)); }
+    return new FirstCodecScores { Ok:true, Code:"", Rows:rows, Hidden:hidden, Ids:ids, Scores:values, LastHidden:last, Caches:List.New() };
+}
+fn ValidPrefill(rows: Prefill.QwenPrefillRows,g: Block.GroupedBlockGeometry) -> bool {
+    if (!rows.Ok || rows.Code!="" || rows.Rows<1 || rows.Rows>4096 || g.Hidden<1 || g.Hidden>4096 ||
+        rows.Hidden!=g.Hidden || g.RotaryLayout!="SplitHalf" || rows.TrailingText.Len()!=g.Hidden ||
+        rows.Values.Len() as int64!=rows.Rows as int64*g.Hidden as int64) { return false; }
+    for i in 0..rows.Values.Len() { if (!Finite(rows.Values.Get(i))) { return false; } }
+    for i in 0..rows.TrailingText.Len() { if (!Finite(rows.TrailingText.Get(i))) { return false; } }
+    return true;
+}
+fn ReducedBudget(b: Stack.VerifiedStackBudget,extra: int64) -> Stack.VerifiedStackBudget {
+    const l=b.LayerBudget;
+    const owned=new Layer.VerifiedLayerBudget { MaxHeaderBytes:l.MaxHeaderBytes, MaxTensors:l.MaxTensors, MaxWindowBytes:l.MaxWindowBytes,
+        MaxElements:l.MaxElements, MaxWork:l.MaxWork, MaxTileWork:l.MaxTileWork, MaxRawWeightBytes:l.MaxRawWeightBytes };
+    return new Stack.VerifiedStackBudget { LayerBudget:owned, MaxRetainedElements:b.MaxRetainedElements-extra,
+        MaxTotalWork:b.MaxTotalWork, MaxTotalRawBytes:b.MaxTotalRawBytes };
+}
+// Reference bridge for scaled original fixtures. The prefill result is
+// caller-owned numeric input, not authentication of a model or speaker.
+pub fn RunFirstCodecReference(prefill: Prefill.QwenPrefillRows,file: Stack.VerifiedStackFile,g: Block.GroupedBlockGeometry,
+    phases: TalkerPhaseGeometry,vocabulary: int32,ordinary: int32,eos: int32,maxPosition: int32,maxPhaseElements: int64,
+    b: Stack.VerifiedStackBudget) -> FirstCodecScores {
+    if (!ValidSelection(vocabulary,ordinary,eos) || !ValidPrefill(prefill,g) ||
+        file.Layers.Len()<1 || file.Layers.Len()>32 || maxPhaseElements<1 || maxPhaseElements>1048576 ||
+        b.MaxRetainedElements<1 || b.MaxRetainedElements>16777216) { return Failure("InvalidPrefillOrSelection"); }
+    // Existing whole-stack logical budget includes its input/full outputs
+    // and phase arrays. Reserve caller tail, position axes and compact output as
+    // extra live values; phase builder has its own independent cap.
+    const extra=2*g.Hidden as int64+2*(ordinary as int64+1)+3*prefill.Rows as int64;
+    if (extra>=b.MaxRetainedElements) { return Failure("BridgeElementBudget"); }
+    const positions=BuildUnpaddedTalkerAxes(prefill.Rows,0,maxPosition);
+    if (positions.Len()!=3*prefill.Rows) { return Failure("PositionExtent"); }
+    const remaining=b.MaxRetainedElements-prefill.Values.Len() as int64-prefill.TrailingText.Len() as int64;
+    var phaseCap=maxPhaseElements;
+    if (phaseCap>remaining) { phaseCap=remaining; }
+    const rotary=Rope.BuildDefaultMultimodalPhases(positions,prefill.Rows,g.RotaryFeatures,phases.Theta,
+        phases.Temporal,phases.Height,phases.Width,true,phaseCap);
+    if (!rotary.Ok) { return Failure("Phases:"+rotary.Code); }
+    const prior: List<Stack.VerifiedStackCache> = List.New();
+    for i in 0..file.Layers.Len() { prior.Push(new Stack.VerifiedStackCache { Keys:List.New(), Values:List.New() }); }
+    const stack=Stack.RunVerifiedGroupedStack(prefill.Values,file,prior,0,rotary.Cosine,rotary.Sine,prefill.Rows,g,vocabulary,ReducedBudget(b,extra));
+    if (!stack.Ok) { return Failure("Stack:"+stack.Code); }
+    const selected=SelectFirstCodecScores(stack.Logits,stack.Normalized,prefill.Rows,g.Hidden,vocabulary,ordinary,eos,b.MaxRetainedElements);
+    if (!selected.Ok) { return Failure(selected.Code); }
+    return new FirstCodecScores { Ok:true, Code:"", Rows:prefill.Rows, Hidden:g.Hidden, Ids:selected.Ids,
+        Scores:selected.Scores, LastHidden:selected.LastHidden, Caches:stack.Caches };
+}
+fn ValidateTalker06Names(file: Stack.VerifiedStackFile) -> string {
+    if (file.Layers.Len()!=28) { return "ProfileLayerCount"; }
+    if (file.FinalNorm.Name!="talker.model.norm.weight" || file.Head.Name!="talker.codec_head.weight") { return "ProfileFinalTensorName"; }
+    const suffix: List<string> = List.New();
+    suffix.Push("input_layernorm.weight"); suffix.Push("self_attn.q_proj.weight"); suffix.Push("self_attn.k_proj.weight");
+    suffix.Push("self_attn.v_proj.weight"); suffix.Push("self_attn.q_norm.weight"); suffix.Push("self_attn.k_norm.weight");
+    suffix.Push("self_attn.o_proj.weight"); suffix.Push("post_attention_layernorm.weight");
+    suffix.Push("mlp.gate_proj.weight"); suffix.Push("mlp.up_proj.weight"); suffix.Push("mlp.down_proj.weight");
+    for i in 0..28 {
+        const layer=file.Layers.Get(i);
+        if (layer.Tensors.Len()!=11) { return "ProfileLayerTensorCount:"+ToString(i); }
+        const root="talker.model.layers."+ToString(i)+".";
+        for j in 0..11 { if (layer.Tensors.Get(j).Name!=root+suffix.Get(j)) { return "ProfileLayerTensorName:"+ToString(i)+":"+ToString(j); } }
+    }
+    return "";
+}
+// Exact source-derived 0.6B Base geometry and first-code candidate IDs.
+// Caller supplies previously computed non-ICL unpadded prefill, explicit
+// selected-range file plan, no implicit file/download/model registry.
+pub fn RunQwen3TtsBase06VerifiedFirstCodec(prefill: Prefill.QwenPrefillRows,file: Stack.VerifiedStackFile,
+    maxPhaseElements: int64,b: Stack.VerifiedStackBudget) -> FirstCodecScores {
+    const names=ValidateTalker06Names(file);
+    if (names!="") { return Failure(names); }
+    const g=new Block.GroupedBlockGeometry { Hidden:1024, QueryHeads:16, KeyValueHeads:8, HeadFeatures:128,
+        FeedForward:3072, RotaryFeatures:128, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+    const phases=new TalkerPhaseGeometry { Theta:1000000.0, Temporal:24, Height:20, Width:20 };
+    return RunFirstCodecReference(prefill,file,g,phases,3072,2048,2150,32768,maxPhaseElements,b);
+}
