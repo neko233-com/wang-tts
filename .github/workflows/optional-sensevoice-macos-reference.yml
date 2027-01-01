@@ -1,0 +1,272 @@
+name: Optional developer macOS SenseVoice reference
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: optional-sensevoice-witness
+  cancel-in-progress: false
+jobs:
+  mac-witness:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Stock file-only two-variant preflight and bounded external SenseVoice CPU
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          set -eu
+          python3 -I - <<'PY'
+          import tarfile,hashlib,io,json,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tempfile,time,urllib.parse,urllib.request,wave
+          REPO="neko233-com/wang-tts"
+          RUNTIME_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts.tar.bz2"
+          RUNTIME_HOST="release-assets.githubusercontent.com"
+          RUNTIME_ROUTE="/github-production-release-asset/531380835/e3e79d7c-5263-497a-8373-1728243f887a"
+          RUNTIME_BYTES=30081908
+          RUNTIME_SHA="3cc8adbcccd438e6246c830ad27dff1bae7606fe83353a0af513b4c920dda824"
+          HF_REV="6a65851692da9706cbddfac66ea9b96ebb1dee21"
+          HF_REPO="csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+          HF_ORIGIN="https://huggingface.co/"+HF_REPO+"/resolve/"+HF_REV+"/"
+          MODEL_SHA="c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+          MODEL_ETAG="c45ba1d6a13329c4aca1dc118cabdc643ca09cb8192abb979648dd68f9917323"
+          TOKEN_GIT="2cfc92fc2ff26aaa690b7c01fd96b41109413881"
+          PHRASE="I found the little blue lantern."
+          DISK_CAP=768*1024*1024
+          UNPACK_CAP=256*1024*1024
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def file_info(p,cap):
+              s=p.lstat();need(stat.S_ISREG(s.st_mode) and s.st_size<=cap,"file-extent")
+              h=hashlib.sha256();size=0
+              with p.open("rb") as f:
+                  while b:=f.read(65536):
+                      size+=len(b);need(size<=cap,"file-growth");h.update(b)
+              need(size==s.st_size,"file-size")
+              return {"bytes":size,"sha256":h.hexdigest()}
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]==REPO and os.environ["GITHUB_REF"]=="refs/heads/main" and event["repository"]["id"]==1520327417 and event["repository"]["private"] is False and event["repository"]["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["EXPECTED_HEAD"]) and os.environ["GITHUB_SHA"]==os.environ["EXPECTED_HEAD"],"exact-head")
+          need(platform.system()=="Darwin" and platform.machine()=="arm64" and os.environ["RUNNER_ARCH"]=="ARM64","native-mac-arm64")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          report=runner_temp/"wang-tts-mac-sensevoice-receipt.json"
+          need(not report.exists(),"report-absence")
+          root=pathlib.Path(tempfile.mkdtemp(prefix="wang-sensevoice-mac-",dir=runner_temp))
+          receipt={"format":"wang-tts-developer-mac-sensevoice-reference/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["GITHUB_SHA"],"runner":"macos-15-arm64","runtime_acquired":False,"model_acquired":False,"independent_model_executed":False,"native_wang_inference":False,"semantic_emotion_claim":False,"emotion_confidence":None,"model_attribution":"SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group; sherpa-onnx INT8 conversion, k2-fsa/csukuangfj","model_license":"FunASR Model Open Source License Agreement v1.1; upstream clarification Git d04eff8b8e47ce45412c72a6f8a1e34dd5be780d","runtime_license":"Apache-2.0; bundled third-party notices separate; no redistribution","commands":[],"cleanup":False,"supervision_scope":"Trusted fixed direct commands; success observes leader exit and pipe closure, never signals an exited group. Failure signals only still-live owned leader group; exited-leader failure refuses without descendant claim. No descendant custody guarantee; disposable hosted runner teardown is outer boundary.","disk_cap_bytes":DISK_CAP,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LANG":"C","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","GIT_LFS_SKIP_SMUDGE":"1","GIT_ALLOW_PROTOCOL":"https"}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      p=pathlib.Path(base)/name
+                      try:
+                          s=p.lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel)
+          signal.signal(signal.SIGINT,cancel)
+          def run(label,argv,cwd,seconds,cap=65536):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];done=False
+              row={"label":label,"timeout_seconds":seconds}
+              started=time.monotonic()
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while sel.get_map() or p.poll() is None:
+                      now=time.monotonic()
+                      need(now<deadline,"owned-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  row["exit"]=p.wait(timeout=2);done=True
+                  need(row["exit"]==0,"child-exit")
+                  disk()
+                  return bytes(buf[0])
+              finally:
+                  if p is not None:
+                      retirement_failure=None
+                      if not done:
+                          # Signal only while the exact owned leader is live;
+                          # never signal an already exited/zombie Darwin group.
+                          if p.poll() is None:
+                              try:os.killpg(p.pid,signal.SIGKILL)
+                              except ProcessLookupError:pass
+                              except PermissionError:retirement_failure="owned-signal-denied"
+                              except OSError:retirement_failure="owned-signal-failed"
+                              if retirement_failure is None:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:retirement_failure="child-retirement"
+                          else:
+                              row["retirement"]="leader-already-exited-no-signal"
+                          if retirement_failure is not None:row["retirement"]=retirement_failure
+                      for f in (p.stdout,p.stderr):
+                          if f is not None:f.close()
+                  else:
+                      retirement_failure=None
+                  sel.close()
+                  row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-started)*1000)})
+                  receipt["commands"].append(row)
+                  if retirement_failure is not None:raise Refusal(retirement_failure)
+          def validate_wav(p):
+              info=file_info(p,1048576)
+              with wave.open(str(p),"rb") as f:
+                  n=f.getnframes()
+                  need((f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getcomptype())==(1,2,16000,"NONE") and 0<n<=256000,"wav-geometry")
+                  data=f.readframes(n);need(len(data)==n*2 and not f.readframes(1) and any(data),"wav-pcm")
+              return {"wav":info,"pcm":{"bytes":len(data),"sha256":sha(data),"frames":n,"sample_rate":16000,"channels":1,"encoding":"pcm_s16le"}}
+          def safe_url(url,host,path,query):
+              u=urllib.parse.urlsplit(url)
+              return u.scheme=="https" and u.hostname==host and u.port in (None,443) and u.username is None and u.password is None and not u.fragment and u.path==path and bool(u.query)==query
+          def acquire(name,origin,host,path,code,size,identity,etag,mode):
+              receipt["stage"]="acquire-"+name
+              class Redirect(urllib.request.HTTPRedirectHandler):
+                  max_redirections=1
+                  max_repeats=1
+                  def redirect_request(self,req,fp,status,msg,headers,newurl):
+                      need(req.full_url==origin and status==code and safe_url(newurl,host,path,True),"fixed-redirect")
+                      if mode!="runtime":
+                          need(headers.get("x-repo-commit")==HF_REV and headers.get("x-linked-size")==str(size) and headers.get("x-linked-etag")==('"'+identity+'"'),"hf-linked-identity")
+                      return super().redirect_request(req,fp,status,msg,headers,newurl)
+              op=urllib.request.build_opener(urllib.request.ProxyHandler({}),Redirect())
+              deadline=time.monotonic()+120
+              h=hashlib.sha256();g=hashlib.sha1();g.update(("blob "+str(size)+"\0").encode())
+              n=0;p=root/name
+              with op.open(urllib.request.Request(origin,headers={"User-Agent":"WangTtsDeveloperSenseVoice/1","Accept-Encoding":"identity"}),timeout=20) as r,p.open("xb") as f:
+                  need(safe_url(r.geturl(),host,path,True) and r.status==200 and r.headers.get("Content-Length")==str(size) and r.headers.get("ETag")==etag and r.headers.get("Content-Encoding","identity").lower()=="identity","fixed-response")
+                  if mode=="token":need(r.headers.get("x-repo-commit")==HF_REV,"hf-token-revision")
+                  while b:=r.read(65536):
+                      need(time.monotonic()<deadline,"download-deadline")
+                      n+=len(b);need(n<=size,"download-extent");f.write(b);h.update(b);g.update(b)
+              need(n==size and (g.hexdigest() if mode=="token" else h.hexdigest())==identity,"download-digest")
+              disk()
+              return p,{"bytes":n,"sha256":h.hexdigest(),"git":g.hexdigest() if mode=="token" else None}
+          def extract(archive):
+              receipt["stage"]="runtime-extract"
+              dest=root/"runtime";dest.mkdir()
+              seen={};links=[];total=0
+              def parts(value):
+                  p=pathlib.PurePosixPath(value)
+                  need(not p.is_absolute() and len(p.parts)>0 and len(value)<=512 and all(x not in ("",".","..") for x in p.parts) and not any(c in value for c in "\\\r\n\t") and value.isascii(),"archive-path")
+                  return p.parts
+              with tarfile.open(archive,"r|bz2") as t:
+                  for m in t:
+                      key=parts(m.name);fold="/".join(key).casefold()
+                      need(len(seen)<4096 and fold not in seen,"archive-cohort")
+                      seen[fold]=(key,m)
+                      p=dest.joinpath(*key)
+                      need(m.isdir() or m.isreg() or m.issym(),"archive-type")
+                      need(not (m.mode&0o7000),"archive-special-mode")
+                      if m.issym():
+                          target=parts(m.linkname)
+                          links.append((key,target));continue
+                      if m.isdir():p.mkdir(parents=True,exist_ok=True);continue
+                      need(0<=m.size<=UNPACK_CAP and total+m.size<=UNPACK_CAP,"archive-extent")
+                      total+=m.size;p.parent.mkdir(parents=True,exist_ok=True)
+                      with t.extractfile(m) as src,p.open("xb") as out:
+                          n=0
+                          while b:=src.read(65536):
+                              n+=len(b);need(n<=m.size,"archive-member-growth");out.write(b)
+                          need(n==m.size,"archive-member-size")
+                      p.chmod(0o755 if m.mode&0o111 else 0o644)
+              # No symlink is installed until every regular path exists; only immediate
+              # sibling/descendant regular targets are accepted, never parent traversal.
+              for key,target in links:
+                  p=dest.joinpath(*key);q=p.parent.joinpath(*target)
+                  need(p.parent.is_dir() and not p.exists() and q.is_file() and not q.is_symlink(),"archive-link-target")
+                  p.symlink_to("/".join(target))
+              bins=[p for p in dest.rglob("sherpa-onnx-offline") if p.parent.name=="bin" and p.is_file() and not p.is_symlink()]
+              need(len(bins)==1,"runtime-cli-count");exe=bins[0]
+              info=file_info(exe,64*1024*1024)
+              with exe.open("rb") as f:mh=f.read(32)
+              need(len(mh)==32 and struct.unpack_from("<I",mh,0)[0]==0xfeedfacf and struct.unpack_from("<I",mh,4)[0]==0x0100000c and struct.unpack_from("<I",mh,12)[0]==2 and bool(exe.stat().st_mode&0o111),"native-arm64-cli")
+              disk()
+              return exe,{"regular_bytes":total,"members":len(seen),"symlinks":len(links),"binary":info,"binary_arch":"Mach-O arm64"}
+          def parse_output(raw):
+              rows=raw.decode("utf-8",errors="strict").splitlines()
+              need(len(rows)==2,"model-row-count")
+              result=[]
+              for line in rows:
+                  need(len(line.encode())<=32768,"model-row-bound")
+                  def pairs(items):
+                      d={}
+                      for k,v in items:
+                          need(k not in d,"duplicate-json-key");d[k]=v
+                      return d
+                  row=json.loads(line,object_pairs_hook=pairs)
+                  out={}
+                  for k,cap in (("lang",128),("emotion",128),("event",128),("text",1024)):
+                      v=row.get(k);need(type(v) is str and len(v.encode())<=cap and not any(ord(c)<32 for c in v),"model-field")
+                      out[k]=v
+                  out["emotion_confidence"]=None
+                  result.append(out)
+              return result
+          try:
+              need(shutil.disk_usage(root).free>=1024*1024*1024,"free-disk")
+              mem=run("host-memory",["/usr/sbin/sysctl","-n","hw.memsize"],root,10)
+              need(mem.strip().isdigit() and int(mem.strip())>=4*1024*1024*1024,"host-memory")
+              receipt["runner_memory_bytes"]=int(mem.strip())
+              voices=run("stock-voice-list",["/usr/bin/say","-v","?"],root,10)
+              need(any(re.match(rb"^Samantha\s+en_US\s+#",line) for line in voices.splitlines()),"stock-samantha-unavailable")
+              paths=[];audio=[]
+              for name,rate in (("delivery-a",150),("delivery-b",200)):
+                  wav=root/(name+".wav")
+                  run("stock-speech-"+name,["/usr/bin/say","-v","Samantha","-r",str(rate),"-o",wav,"--file-format=WAVE","--data-format=LEI16@16000","--channels=1",PHRASE],root,25)
+                  info=validate_wav(wav);paths.append(wav);audio.append({"variant":name,"synthesis_rate":rate,"original_pcm":info["pcm"],"model_input_pcm":info["pcm"],"wav":info["wav"]})
+              need(audio[0]["original_pcm"]["sha256"]!=audio[1]["original_pcm"]["sha256"],"distinct-delivery")
+              receipt["audio"]=audio;receipt["phrase"]=PHRASE
+              receipt["preprocessing"]="Identity PCM16LE/16000/mono; original frame n is model input frame n; runtime performs own feature frontend"
+              receipt["delivery_scope"]="Same original text and stock Samantha, different requested speech rates; no ground-truth emotion"
+              archive,runtime=acquire("runtime.tar.bz2",RUNTIME_URL,RUNTIME_HOST,RUNTIME_ROUTE,302,RUNTIME_BYTES,RUNTIME_SHA,'"0x8DF55EABAB4071B"',"runtime")
+              runtime.update({"release":"v2.0.4","asset_id":855153528,"signed_source_commit":"4d40f91e0ddedf4bc7937aee5a2ca5862785a745"})
+              receipt["runtime"]=runtime;receipt["runtime_acquired"]=True
+              exe,info=extract(archive);receipt["runtime"].update(info)
+              run("runtime-native-help",[exe,"--help"],root,15,262144)
+              model,mi=acquire("model.int8.onnx",HF_ORIGIN+"model.int8.onnx","us.aws.cdn.hf.co","/xet-bridge-us/6697e8e13ecf7c46ebb4242b/"+MODEL_ETAG,302,239233841,MODEL_SHA,'"'+MODEL_ETAG+'"',"model")
+              receipt["model"]=dict(mi,repository=HF_REPO,revision=HF_REV,conversion="SenseVoiceSmall INT8 ONNX");receipt["model_acquired"]=True
+              vocab,vi=acquire("tokens.txt",HF_ORIGIN+"tokens.txt","huggingface.co","/api/resolve-cache/models/"+HF_REPO+"/"+HF_REV+"/tokens.txt",307,315894,TOKEN_GIT,'"'+TOKEN_GIT+'"',"token")
+              receipt["tokens"]=vi
+              for p,a in zip(paths,audio):
+                  fresh=validate_wav(p);need(fresh["pcm"]==a["original_pcm"] and fresh["wav"]==a["wav"],"wav-recheck")
+              output=run("sensevoice-one-batch",[exe,"--sense-voice-model="+str(model),"--tokens="+str(vocab),"--num-threads=1","--provider=cpu","--decoding-method=greedy_search","--sense-voice-language=auto","--sense-voice-use-itn=false","--num-run=1",*paths],root,120,131072)
+              receipt["measurements"]=parse_output(output)
+              receipt["result_order"]="Pinned sherpa-onnx CLI emits one JSON row per positional WAV in submitted order (offline CLI Git4b741b8c); no filename field in result JSON (offline-stream Gitc0d1ac78)."
+              for row,variant in zip(receipt["measurements"],audio):row["variant"]=variant["variant"]
+              receipt["independent_model_executed"]=True;receipt["stage"]="complete";receipt["status"]="Measured"
+          except Refusal as e:
+              receipt["failure_code"]=str(e)
+          except Exception as e:
+              receipt["failure_type"]=type(e).__name__ if type(e).__name__ in {"OSError","FileNotFoundError","PermissionError","ValueError","UnicodeDecodeError","Error","TimeoutExpired","HTTPError","URLError","SSLError","ReadError","CompressionError","JSONDecodeError"} else "Other"
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["stage"]="cleanup";receipt["status"]="Failed"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode()
+              need(len(encoded)<=32768,"receipt-bound")
+              with report.open("xb") as f:f.write(encoded)
+              print("Optional SenseVoice reference",receipt["status"],receipt["stage"],"cleanup",receipt["cleanup"])
+          sys.exit(0 if receipt["status"]=="Measured" and receipt["cleanup"] else 1)
+          PY
+      - name: Retain only compact synthetic measurement
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wang-tts-mac-sensevoice-asr-witness
+          path: ${{ runner.temp }}/wang-tts-mac-sensevoice-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
