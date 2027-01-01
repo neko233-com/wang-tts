@@ -112,7 +112,8 @@ jobs:
           {"name":"typing-extensions","version":"4.16.0","filename":"typing_extensions-4.16.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl","sha256":"481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8","bytes":45571,"license_metadata":"PSF-2.0"},
           {"name":"urllib3","version":"2.8.1","filename":"urllib3-2.8.1-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl","sha256":"12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435","bytes":137362,"license_metadata":"MIT"}
           ]
-          APT=[{"Package":"espeak-ng","Architecture":"amd64","Version":"1.51+dfsg-12build1","Filename":"pool/universe/e/espeak-ng/espeak-ng_1.51+dfsg-12build1_amd64.deb","Size":"364018","SHA256":"ffeac730f1f43b5cdbca708a8215d6b7310bf3bd40d7dcf0affd6a62f86aa6df"},{"Package":"libespeak-ng1","Architecture":"amd64","Version":"1.51+dfsg-12build1","Filename":"pool/main/e/espeak-ng/libespeak-ng1_1.51+dfsg-12build1_amd64.deb","Size":"206490","SHA256":"aab65c41ccd62c3998d0fc45cdb9e7e3a2d91031d7ee51b913775718b3f0f60e"},{"Package":"espeak-ng-data","Architecture":"amd64","Version":"1.51+dfsg-12build1","Filename":"pool/main/e/espeak-ng/espeak-ng-data_1.51+dfsg-12build1_amd64.deb","Size":"4537670","SHA256":"60057f68ba6f79e69aafd943e67e7d9a844de0531e77dc86b1971c43782e4d88"}]
+          APT=[{"Package":"espeak-ng","Architecture":"amd64","Version":"1.51+dfsg-12build1","Filename":"pool/universe/e/espeak-ng/espeak-ng_1.51+dfsg-12build1_amd64.deb","Size":"364018","SHA256":"ffeac730f1f43b5cdbca708a8215d6b7310bf3bd40d7dcf0affd6a62f86aa6df"},{"Package":"libespeak-ng1","Architecture":"amd64","Version":"1.51+dfsg-12build1","Filename":"pool/main/e/espeak-ng/libespeak-ng1_1.51+dfsg-12build1_amd64.deb","Size":"206490","SHA256":"aab65c41ccd62c3998d0fc45cdb9e7e3a2d91031d7ee51b913775718b3f0f60e"},{"Package":"espeak-ng-data","Architecture":"amd64","Version":"1.51+dfsg-12build1","Filename":"pool/main/e/espeak-ng/espeak-ng-data_1.51+dfsg-12build1_amd64.deb","Size":"4537670","SHA256":"60057f68ba6f79e69aafd943e67e7d9a844de0531e77dc86b1971c43782e4d88"},{"Package":"libpcaudio0","Architecture":"amd64","Version":"1.2-2build3","Filename":"pool/main/p/pcaudiolib/libpcaudio0_1.2-2build3_amd64.deb","Size":"9144","SHA256":"a0528a39edac8a05174a219315392422e54ce9f85364a3ca001fdbf25da2dc4e"},{"Package":"libsonic0","Architecture":"amd64","Version":"0.2.0-13build1","Filename":"pool/main/s/sonic/libsonic0_0.2.0-13build1_amd64.deb","Size":"10338","SHA256":"2cdd82b71f417cd41725452e91649708e129b4f706eca7a11a7815acb0ed4ad1"}]
+          VOICE_TRANSITIVE={"libasound.so.2":"libasound2t64","libpulse.so.0":"libpulse0","libasyncns.so.0":"libasyncns0","libdbus-1.so.3":"libdbus-1-3","libapparmor.so.1":"libapparmor1","libsndfile.so.1":"libsndfile1","libX11.so.6":"libx11-6","libX11-xcb.so.1":"libx11-xcb1","libxcb.so.1":"libxcb1","libFLAC.so.12":"libflac12t64","libmp3lame.so.0":"libmp3lame0","libmpg123.so.0":"libmpg123-0t64","libogg.so.0":"libogg0","libopus.so.0":"libopus0","libvorbis.so.0":"libvorbis0a","libvorbisenc.so.2":"libvorbisenc2","libXau.so.6":"libxau6","libXdmcp.so.6":"libxdmcp6","libbsd.so.0":"libbsd0","libmd.so.0":"libmd0"}
           LICENSE_REVIEW={"jinja2":"BSD-3-Clause","numpy":"BSD-3-Clause and bundled dependency notices","safetensors":"Apache-2.0","scipy":"BSD-3-Clause and bundled dependency notices","tokenizers":"Apache-2.0"}
           # Developer-only execution of intact downloaded distributions; their own license notices
           # remain intact. Neither packages nor models nor generated audio are redistributed.
@@ -164,12 +165,22 @@ jobs:
                       os.kill(p.pid,signal.SIGKILL)
                       p.wait(timeout=5)
                       raise Refusal("owned-group-missing")
-          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False,voice_lib=None):
               receipt["stage"]=label;deadline=time.monotonic()+seconds
               p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
               identity_known=True
               try:
-                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  child_env=env if voice_lib is None else {**env,"LD_LIBRARY_PATH":voice_lib}
+          WANG_QWEN_WORKER_2
+      - name: Stage exact worker segment 3
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_3'
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=root,env=child_env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
                   for i,f in enumerate((p.stdout,p.stderr)):
                       os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
                   next_disk=time.monotonic()
@@ -189,15 +200,6 @@ jobs:
                   # signal a process group after Popen has reaped the direct child.
                   try:retire_group(p)
                   except ChildProcessError:
-          WANG_QWEN_WORKER_2
-      - name: Stage exact worker segment 3
-        shell: bash
-        run: |
-          set -eu
-          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          test -d "$owned" && test ! -L "$owned"
-          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
-          cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_3'
                       identity_known=False;raise Refusal("child-identity-lost")
                   row["exit"]=p.wait(timeout=5)
                   need(accept_nonzero or row["exit"]==0,"child-exit");disk()
@@ -284,13 +286,37 @@ jobs:
               for paragraph in raw.decode("utf-8").split("\n\n"):
                   row=dict(line.split(": ",1) for line in paragraph.splitlines() if not line.startswith(" ") and ": " in line)
                   if row.get("Package")==name and row.get("Architecture")=="amd64":
-                      fields.append({k:row.get(k,"") for k in ("Package","Architecture","Version","Filename","Size","SHA256")})
+                      item={k:row.get(k,"") for k in ("Package","Architecture","Version","Filename","Size","SHA256")}
+                      if item not in fields:fields.append(item)
               return fields
+          def missing_sonames(linkage):
+              missing=[]
+              for line in linkage.decode("utf-8").splitlines():
+                  if "not found" not in line:continue
+                  m=re.fullmatch(r"\s*([A-Za-z0-9_.+-]{1,100})\s+=>\s+not found\s*",line)
+                  need(m is not None,"voice-unrecognized-link-refusal")
+                  if m.group(1) not in missing:missing.append(m.group(1))
+              need(len(missing)<=24,"voice-missing-cap")
+              return sorted(missing)
+          def apt_candidate(name):
+              raw,_=run("apt-policy-"+name,["/usr/bin/apt-cache","policy",name],15)
+              m=re.search(r"^\s*Candidate:\s*(\S+)\s*$",raw.decode("utf-8"),re.M)
+              need(m is not None and m.group(1)!="(none)","voice-dependency-candidate")
+              rows=[r for r in apt_rows(name) if r["Version"]==m.group(1)]
+              need(len(rows)==1,"voice-dependency-metadata")
+              return rows[0]
           def extract_apt(row,folder):
               name=row["Package"];n=int(row["Size"]);fn=row["Filename"]
               need(fn.startswith("pool/") and ".." not in pathlib.PurePosixPath(fn).parts and fn.endswith("_amd64.deb") and n<8*1024**2,"deb-metadata")
+              need(sum(z["bytes"] for z in receipt["acquired"] if z["label"].startswith("deb-"))+n<=16*1024**2,"voice-package-total-cap")
               dst=root/(name+".deb")
               acquire("deb-"+name,"https://archive.ubuntu.com/ubuntu/"+fn,dst,n,row["SHA256"],"sha256",{"archive.ubuntu.com","security.ubuntu.com"},30)
+              control,_=run("deb-control-"+name,["/usr/bin/dpkg-deb","-f",dst],10)
+              fields=dict(line.split(": ",1) for line in control.decode("utf-8").splitlines() if not line.startswith(" ") and ": " in line)
+              need(fields.get("Package")==name and fields.get("Architecture")=="amd64" and fields.get("Version")==row["Version"],"deb-control-identity")
+              depends=fields.get("Depends","")
+              need(len(depends)<=2048 and all(32<=ord(c)<=126 for c in depends),"deb-depends-bound")
+              receipt.setdefault("apt_dependencies",{})[name]=depends
               run("deb-extract-"+name,["/usr/bin/dpkg-deb","-x",dst,folder],25)
               dst.unlink()
               receipt.setdefault("apt_records",[]).append(row)
@@ -299,25 +325,46 @@ jobs:
           try:
               mem=int(re.search(r"^MemAvailable:\s+(\d+) kB$",pathlib.Path("/proc/meminfo").read_text(),re.M).group(1))*1024
               free=shutil.disk_usage(root).free;receipt["capacity"]={"disk_available_bytes":free,"memory_available_bytes":mem,"cpu_count":os.cpu_count()}
+          WANG_QWEN_WORKER_3
+      - name: Stage exact worker segment 4
+        shell: bash
+        run: |
+          set -eu
+          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$owned" && test ! -L "$owned"
+          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
+          cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_4'
               need(free>=9*GIB and mem>=12*GIB and (os.cpu_count() or 0)>=2,"host-capacity")
-              # Stock synthetic eSpeak only; exact prior metadata then narrowly allowed
-              # optional missing runtime libraries from current stock signed Ubuntu APT lists.
+              # Exact five signed APT records proved in the previous early refusal. For
+              # remaining links, only named audio dependency sonames from Ubuntu Noble
+              # pcaudiolib/PulseAudio/libsndfile/X11 closure may select a current signed
+              # local APT candidate. No stock core loader or libc replacement.
               voice=root/"voice-tool";voice.mkdir()
               for row in APT:
                   need(row in apt_rows(row["Package"]),"prior-apt-metadata")
                   extract_apt(row,voice)
               binary=voice/"usr/bin/espeak-ng";lib=voice/"usr/lib/x86_64-linux-gnu"
-              env["LD_LIBRARY_PATH"]=str(lib)
-              for dep in ("libpcaudio0","libsonic0"):
-                  linkage,_=run("voice-link-check-"+dep,["/usr/bin/ldd",binary],10)
-                  expected="libpcaudio.so.0" if dep=="libpcaudio0" else "libsonic.so.0"
-                  if any(expected in line and "not found" in line for line in linkage.decode("utf-8").splitlines()):
-                      rows=apt_rows(dep);need(len(rows)==1,"voice-dependency-metadata");extract_apt(rows[0],voice)
-              linkage,_=run("voice-link-final",["/usr/bin/ldd",binary],10)
-              need(b"not found" not in linkage,"voice-dependency-unresolved")
+              voice_lib=str(lib)+":"+str(lib/"pulseaudio")
+              installed={r["Package"] for r in APT}
+              remaining=[]
+              receipt["voice_missing_sonames"]=[]
+              for iteration in range(8):
+                  linkage,_=run("voice-link-round-"+str(iteration),["/usr/bin/ldd",binary],10,voice_lib=voice_lib)
+                  remaining=missing_sonames(linkage);receipt["voice_missing_sonames"].append(remaining)
+                  if not remaining:break
+                  need(iteration<7,"voice-dependency-round-cap")
+                  packages=set()
+                  for soname in remaining:
+                      need(soname in VOICE_TRANSITIVE,"voice-unknown-soname")
+                      package=VOICE_TRANSITIVE[soname]
+                      need(package not in installed,"voice-still-unresolved")
+                      packages.add(package)
+                  need(len(installed)+len(packages)<=17,"voice-package-count-cap")
+                  for package in sorted(packages):
+                      extract_apt(apt_candidate(package),voice);installed.add(package)
+              need(not remaining,"voice-dependency-unresolved")
               ref=root/"reference.wav"
-              run("generate-original-stock-reference",[binary,"--path="+str(lib),"-v","en-us","-s","130","-w",ref,REFERENCE_TEXT],25)
-              env.pop("LD_LIBRARY_PATH")
+              run("generate-original-stock-reference",[binary,"--path="+str(lib),"-v","en-us","-s","130","-w",ref,REFERENCE_TEXT],25,voice_lib=voice_lib)
               with wave.open(str(ref),"rb") as w:
                   frames=w.getnframes();rate=w.getframerate()
                   need(w.getnchannels()==1 and w.getsampwidth()==2 and 8000<=rate<=48000 and 3*rate<=frames<=15*rate and len(w.readframes(frames))==frames*2,"synthetic-reference-extent")
@@ -334,15 +381,6 @@ jobs:
                   info,path=row.decode("utf8").split("\t",1);mode,kind,oid,n=info.split();n=int(n);total+=n
                   need(mode=="100644" and kind=="blob" and n<=SOURCE["max_blob"] and not pathlib.PurePosixPath(path).is_absolute() and ".." not in pathlib.PurePosixPath(path).parts,"source-leaf")
                   manifest.append((path,mode,oid,n))
-          WANG_QWEN_WORKER_3
-      - name: Stage exact worker segment 4
-        shell: bash
-        run: |
-          set -eu
-          owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          test -d "$owned" && test ! -L "$owned"
-          test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
-          cat >> "$owned/worker.py" <<'WANG_QWEN_WORKER_4'
               raw="".join("\t".join((p,m,o,str(n)))+"\n" for p,m,o,n in sorted(manifest)).encode()
               need(len(manifest)==SOURCE["files"] and total==SOURCE["bytes"] and len(raw)==SOURCE["manifest_bytes"] and sha(raw)==SOURCE["manifest_sha256"],"source-manifest")
               run("source-checkout",["/usr/bin/git","-C",source,"-c","core.hooksPath=/dev/null","-c","core.autocrlf=false","checkout","--detach",SOURCE["commit"]],30)
@@ -398,7 +436,7 @@ jobs:
           set -eu
           owned="$RUNNER_TEMP/wang-qwen-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           test -d "$owned" && test ! -L "$owned" && test -f "$owned/worker.py" && test ! -L "$owned/worker.py"
-          printf '%s  %s\n' 'b8e3631b0b698a33c3d965098605f8f3cdf2e36207875fe9a58ac88a523d3e51' "$owned/worker.py" | sha256sum -c -
+          printf '%s  %s\n' '252ca18b944da8774f60e3f5f576e74a120c1ee78e8beacdf9ff0839555c94bc' "$owned/worker.py" | sha256sum -c -
           python3.12 -I "$owned/worker.py"
       - name: Retain only bounded redacted JSON evidence
         if: always()
