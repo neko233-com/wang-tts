@@ -55,6 +55,8 @@
 
 `RunDecoderStack` 真正组合纯 Wang CPU 有界 decoder：token Gather、最多 128 个有序调用方持有的单头无 bias 参考层、最终 RMSNorm 及独立词表 Dense logits。通过显式公开模块类型构造 `DecoderStack.DecoderGeometry`、`TransformerBlock.BlockWeights`。全图形状、逻辑元素、累计乘加预算预检，晚期拒绝无部分 logits。实际官方 Wang1.1.0 macOS ARM64 CWANG=0 严格所有权 41 函数/7 模块/零诊断，合成用例分别 VM/WBC/Native 各 3/3。另一个不同的两层单 token 本地公共入口样例分别通过 Source VM/WBC/Native 各 1/1，包入口 228 函数/17 模块和样例 233/18，严格所有权零诊断；验证独立数值及 157 元素/68 乘加项预算和少一元素拒绝。详见 [decoder stack](docs/DecoderStack.md)。尚未实现实际训练模型、tokenizer/权重映射、增量 GQA/KV 生命周期、生成语音或其他平台验收。
 
+`RunReferenceCheckpoint` 从调用方提供的有界完整 SafeTensors（≤256 KiB、1..8 层）、封闭 `DecoderReference1` 配置及独立可信的 SHA256(原始字节的小写十六进制 ASCII) 身份开始，严格名称/秩/形状、有界 F32/F16/BF16 数值解码与全图预算，实际输出有序 decoder logits。官方 Wang1.1.0 macOS ARM64 CWANG=0 直接严格145/12/0、4 个合成用例分别 Source VM/WBC/Native 各4/4（1,803 字节两层混合数据类型权重及拒绝控制）。另一个 1,008 字节 F16 单层双 token 本地公共入口样例分别通过 Source VM/WBC/Native 各1/1，包入口238函数/18模块、样例242/19，严格所有权零诊断；独立 logits 及135元素/76乘加项预算和75项拒绝。详见 [参考权重契约](docs/DecoderReference.md)。这是独立参考格式，不代表兼容实际模型、大文件范围读取、tokenizer 或语音推理，也未验收吞吐与其他平台。
+
 ## Agent 本地批量规划 CLI
 
 详见 [批量规划契约、样例和原生构建](docs/BatchCli.md)。从可信项目根目录执行：

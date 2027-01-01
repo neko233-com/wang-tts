@@ -1,0 +1,73 @@
+import "../src/DecoderReference.wang" as Reference;
+import "../src/Tensor.wang" as Tensor;
+fn Config() -> bytes { return r#"{"format":"DecoderReference1","depth":2,"vocabulary":2,"hidden":2,"keyFeatures":2,"valueFeatures":2,"feedForward":2,"rotaryFeatures":2,"rotaryLayout":"SplitHalf","epsilonPico":500000000000}"#.AsBytes(); }
+fn Header() -> string { return r#"{"vocabulary.weight":{"dtype":"BF16","shape":[2,2],"data_offsets":[0,8]},"final_norm.weight":{"dtype":"F32","shape":[2],"data_offsets":[8,16]},"layers.1.down.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[16,24]},"layers.1.up.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[24,32]},"layers.1.gate.weight":{"dtype":"BF16","shape":[2,2],"data_offsets":[32,40]},"layers.1.post_norm.weight":{"dtype":"F16","shape":[2],"data_offsets":[40,44]},"layers.1.attention_output.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[44,52]},"layers.1.value.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[52,60]},"layers.1.key.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[60,68]},"layers.1.query.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[68,76]},"layers.1.input_norm.weight":{"dtype":"F16","shape":[2],"data_offsets":[76,80]},"layers.0.down.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[80,88]},"layers.0.up.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[88,96]},"layers.0.gate.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[96,104]},"layers.0.post_norm.weight":{"dtype":"F16","shape":[2],"data_offsets":[104,108]},"layers.0.attention_output.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[108,116]},"layers.0.value.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[116,124]},"layers.0.key.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[124,132]},"layers.0.query.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[132,140]},"layers.0.input_norm.weight":{"dtype":"F16","shape":[2],"data_offsets":[140,144]},"embedding.weight":{"dtype":"F32","shape":[2,2],"data_offsets":[144,160]}}"#; }
+fn PayloadHex() -> string { return "803f00000000803f0000803f00000040003c00000000003c003c00000000003c803f00000000803f003c003c0000000000000000003c00000000003c003c00000000003c003c00000000003c003c003c003c00000000003c003c00000000003c0000000000000000003c003c0000000000000000003c00000000003c003c00000000003c003c00000000003c003c003c00000000000000000000404000008040"; }
+fn Nibble(ch: int32) -> int32 {
+    if (ch >= 48 && ch <= 57) { return ch-48; }
+    return ch-87;
+}
+fn Checkpoint(header: string) -> bytes {
+    const raw=header.AsBytes(); const hex=PayloadHex().AsBytes();
+    const output=Bytes.New(8+raw.Len()+hex.Len()/2);
+    var length=raw.Len();
+    for i in 0..8 { output[i]=length%256; length/=256; }
+    for i in 0..raw.Len() { output[8+i]=raw[i]; }
+    for i in 0..(hex.Len()/2) { output[8+raw.Len()+i]=Nibble(hex[i*2])*16+Nibble(hex[i*2+1]); }
+    return output;
+}
+fn Identity(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes(); const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256(hex.AsString());
+}
+fn One(n: float64) -> List<float64> { const x: List<float64> = List.New(); x.Push(n); return x; }
+fn Run(config: bytes,checkpoint: bytes,configId: string,checkpointId: string,elementBudget: int64,workBudget: int64) -> Tensor.TensorResult {
+    const ids: List<int64> = List.New(); ids.Push(1);
+    return Reference.RunReferenceCheckpoint(config,checkpoint,configId,checkpointId,ids,One(1.0),One(0.0),elementBudget,workBudget);
+}
+fn Reject(result: Tensor.TensorResult,code: string) {
+    Assert(!result.Ok); AssertEq(result.Code,code); AssertEq(result.Rows,0); AssertEq(result.Columns,0); AssertEq(result.Values.Len(),0);
+}
+@Test
+fn NamedCheckpointToTwoLayerLogits() {
+    const config=Config(); const checkpoint=Checkpoint(Header());
+    AssertEq(checkpoint.Len(),1803); AssertEq(Identity(config),"c233bf34d15496ee0674a0399d7a3c97c31725b602beb9d42cca0a2601b95023"); AssertEq(Identity(checkpoint),"9b78a84223d1a225b252706668677ac4aee674552de2dbbcc9e809c28d526b79");
+    const result=Run(config,checkpoint,"c233bf34d15496ee0674a0399d7a3c97c31725b602beb9d42cca0a2601b95023","9b78a84223d1a225b252706668677ac4aee674552de2dbbcc9e809c28d526b79",157,68);
+    Assert(result.Ok); AssertEq(result.Rows,1); AssertEq(result.Columns,2);
+    Assert(result.Values.Get(0)>0.805425554 && result.Values.Get(0)<0.805425561);
+    Assert(result.Values.Get(1)>2.278417734 && result.Values.Get(1)<2.278417741);
+    Reject(Run(config,checkpoint,Identity(config),Identity(checkpoint),156,68),"GraphElementBudget");
+    Reject(Run(config,checkpoint,Identity(config),Identity(checkpoint),157,67),"GraphWorkBudget");
+}
+@Test
+fn IdentityAndClosedConfigRefusal() {
+    const config=Config(); const checkpoint=Checkpoint(Header());
+    checkpoint[checkpoint.Len()-1]=0;
+    Reject(Run(config,checkpoint,"c233bf34d15496ee0674a0399d7a3c97c31725b602beb9d42cca0a2601b95023","9b78a84223d1a225b252706668677ac4aee674552de2dbbcc9e809c28d526b79",157,68),"IdentityMismatch");
+    const bad=config.AsString().Replace(r#""depth":2"#,r#""depth":2.0"#).AsBytes();
+    Reject(Run(bad,checkpoint,Identity(bad),Identity(checkpoint),157,68),"Config");
+    const duplicate=config.AsString().Replace(r#""depth":2"#,r#""depth":2,"depth":2"#).AsBytes();
+    Reject(Run(duplicate,checkpoint,Identity(duplicate),Identity(checkpoint),157,68),"Config");
+}
+@Test
+fn WrongNameShapeAndDtypeRefuse() {
+    const config=Config(); const header=Header();
+    const wrongName=Checkpoint(header.Replace("embedding.weight","missing.weight"));
+    Reject(Run(config,wrongName,Identity(config),Identity(wrongName),157,68),"WeightShape:embedding.weight");
+    const wrongShape=Checkpoint(header.Replace(r#""embedding.weight":{"dtype":"F32","shape":[2,2]"#,r#""embedding.weight":{"dtype":"F32","shape":[1,4]"#));
+    Reject(Run(config,wrongShape,Identity(config),Identity(wrongShape),157,68),"WeightShape:embedding.weight");
+    const wrongRank=Checkpoint(header.Replace(r#""embedding.weight":{"dtype":"F32","shape":[2,2]"#,r#""embedding.weight":{"dtype":"F32","shape":[4]"#));
+    Reject(Run(config,wrongRank,Identity(config),Identity(wrongRank),157,68),"WeightShape:embedding.weight");
+    const wrongDtype=Checkpoint(header.Replace(r#""embedding.weight":{"dtype":"F32""#,r#""embedding.weight":{"dtype":"I32""#));
+    Reject(Run(config,wrongDtype,Identity(config),Identity(wrongDtype),157,68),"WeightShape:embedding.weight");
+}
+@Test
+fn LateNonFiniteWeightAndMalformedHeaderRefuse() {
+    const config=Config(); const checkpoint=Checkpoint(Header());
+    const start=checkpoint.Len()-160;
+    checkpoint[start]=128; checkpoint[start+1]=127;
+    Reject(Run(config,checkpoint,Identity(config),Identity(checkpoint),157,68),"WeightDecode:vocabulary.weight:NonFiniteWeight");
+    const malformed=Checkpoint(Header()); malformed[7]=1;
+    Reject(Run(config,malformed,Identity(config),Identity(malformed),157,68),"HeaderLength");
+}

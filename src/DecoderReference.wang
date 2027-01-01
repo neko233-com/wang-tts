@@ -1,0 +1,176 @@
+// Versioned small local checkpoint reference, not an upstream model format.
+// Explicit caller bytes; no files, provider calls, model downloads or sampling.
+import JsonWire;
+import "./SafeTensor.wang" as SafeTensor;
+import "./WeightWindow.wang" as WeightWindow;
+import "./Tensor.wang" as Tensor;
+import "./TransformerBlock.wang" as Block;
+import "./DecoderStack.wang" as Stack;
+
+class ReferenceConfig {
+    Ok: bool;
+    Depth: int32;
+    Geometry: Stack.DecoderGeometry;
+}
+class Binding {
+    Ok: bool;
+    Name: string;
+    Begin: int32;
+    End: int32;
+    Elements: int32;
+}
+fn Refuse(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok: false, Code: code, Rows: 0, Columns: 0, Values: List.New() };
+}
+fn BadConfig() -> ReferenceConfig {
+    return new ReferenceConfig { Ok: false, Depth: 0, Geometry: new Stack.DecoderGeometry { Vocabulary: 0, Hidden: 0, KeyFeatures: 0, ValueFeatures: 0, FeedForward: 0, RotaryFeatures: 0, RotaryLayout: "", Epsilon: 0.0 } };
+}
+fn IntField(doc: json,key: string) -> bool { return Json.Type(Json.Get(doc,key)) == "int"; }
+fn N(doc: json,key: string) -> int64 { return Json.AsI64(Json.Get(doc,key)); }
+fn Config(data: bytes) -> ReferenceConfig {
+    if (data.Len() < 1 || data.Len() > 4096) { return BadConfig(); }
+    const scan = JsonWire.scan_unique_keys_window(data,0,data.Len(),4096,2,128,12);
+    if (!scan.ok) { return BadConfig(); }
+    for i in 0..scan.tokens.Len() {
+        const token=scan.tokens.Get(i);
+        if (token.kind == "number" && !JsonWire.read_i64_window(scan.data,token.start,token.end-token.start).ok) { return BadConfig(); }
+    }
+    const doc=Json.Parse(scan.data.AsString());
+    if (Json.Type(doc) != "object" || Json.Len(doc) != 10 || Json.Type(Json.Get(doc,"format")) != "string" ||
+        Json.AsString(Json.Get(doc,"format")) != "DecoderReference1" || Json.Type(Json.Get(doc,"rotaryLayout")) != "string" ||
+        !IntField(doc,"depth") || !IntField(doc,"vocabulary") || !IntField(doc,"hidden") || !IntField(doc,"keyFeatures") ||
+        !IntField(doc,"valueFeatures") || !IntField(doc,"feedForward") || !IntField(doc,"rotaryFeatures") || !IntField(doc,"epsilonPico")) {
+        return BadConfig();
+    }
+    const depth=N(doc,"depth"); const k=N(doc,"vocabulary"); const h=N(doc,"hidden");
+    const d=N(doc,"keyFeatures"); const v=N(doc,"valueFeatures"); const f=N(doc,"feedForward");
+    const r=N(doc,"rotaryFeatures"); const eps=N(doc,"epsilonPico"); const layout=Json.AsString(Json.Get(doc,"rotaryLayout"));
+    if (depth < 1 || depth > 8 || k < 1 || k > 4096 || h < 1 || h > 4096 || d < 2 || d > 4096 ||
+        v < 1 || v > 4096 || f < 1 || f > 4096 || r < 2 || r > d || r%2 != 0 || eps < 1 || eps > 1000000000000 ||
+        (layout != "SplitHalf" && layout != "Interleaved")) { return BadConfig(); }
+    return new ReferenceConfig { Ok: true, Depth: depth as int32, Geometry: new Stack.DecoderGeometry {
+        Vocabulary: k as int32, Hidden: h as int32, KeyFeatures: d as int32, ValueFeatures: v as int32,
+        FeedForward: f as int32, RotaryFeatures: r as int32, RotaryLayout: layout, Epsilon: eps as float64/1000000000000.0
+    } };
+}
+// Hex-ASCII hash profile is byte-exact even when arbitrary checkpoint
+// bytes are not UTF-8. Deliberately distinct from ordinary raw SHA-256.
+fn ByteIdentity(data: bytes) -> string {
+    const digits = "0123456789abcdef".AsBytes();
+    const encoded=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() {
+        const n=data[i];
+        encoded[i*2]=digits[n/16];
+        encoded[i*2+1]=digits[n%16];
+    }
+    return Crypto.Sha256(encoded.AsString());
+}
+fn BadBinding() -> Binding { return new Binding { Ok:false, Name:"", Begin:0, End:0, Elements:0 }; }
+// Require exactly one vector when columns=0; otherwise exact rank-two matrix.
+fn Find(layout: SafeTensor.Layout,name: string,rows: int32,columns: int32) -> Binding {
+    for i in 0..layout.Tensors.Len() {
+        const tensor=layout.Tensors.Get(i);
+        if (tensor.Name == name) {
+            if (tensor.Dtype != "F16" && tensor.Dtype != "BF16" && tensor.Dtype != "F32") { return BadBinding(); }
+            if (columns == 0) {
+                if (tensor.Shape.Len() != 1 || tensor.Shape.Get(0) != rows as int64) { return BadBinding(); }
+            } else {
+                if (tensor.Shape.Len() != 2 || tensor.Shape.Get(0) != rows as int64 || tensor.Shape.Get(1) != columns as int64) { return BadBinding(); }
+            }
+            var elements=rows;
+            if (columns != 0) { elements=rows*columns; }
+            return new Binding { Ok:true, Name:name, Begin:(layout.DataStart+tensor.Begin) as int32, End:(layout.DataStart+tensor.End) as int32, Elements:elements };
+        }
+    }
+    return BadBinding();
+}
+// Actual tiny caller-supplied complete reference bundle -> numerical logits.
+// The expected digests must come from an independently trusted manifest.
+pub fn RunReferenceCheckpoint(configBytes: bytes, checkpoint: bytes, expectedConfigIdentity: string, expectedCheckpointIdentity: string,
+    tokenIds: List<int64>,cosine: List<float64>,sine: List<float64>,maxElements: int64,maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    const config=Config(configBytes);
+    if (!config.Ok) { return Refuse("Config"); }
+    if (checkpoint.Len() < 10 || checkpoint.Len() > 262144) { return Refuse("CheckpointBudget"); }
+    if (ByteIdentity(configBytes) != expectedConfigIdentity || ByteIdentity(checkpoint) != expectedCheckpointIdentity) { return Refuse("IdentityMismatch"); }
+    // Only bounded, complete checkpoints. Check header length before slicing.
+    var length: int64=0; var factor: int64=1;
+    for i in 0..4 { length += checkpoint[i] as int64*factor; factor *= 256; }
+    for i in 4..8 { if (checkpoint[i] != 0) { return Refuse("HeaderLength"); } }
+    if (length < 2 || length > 16384 || length+8 > checkpoint.Len() as int64) { return Refuse("HeaderLength"); }
+    const prefix=checkpoint.Slice(0,(length+8) as int32);
+    const fileBytes=checkpoint.Len() as int64;
+    const layout=SafeTensor.Inspect(prefix,fileBytes,16384,75);
+    if (!layout.Ok) { return Refuse("Header:"+layout.Code); }
+    if (layout.Tensors.Len() != 3+config.Depth*9) { return Refuse("TensorCount"); }
+    const g=config.Geometry;
+    const bindings: List<Binding> = List.New();
+    const embeddingBinding=Find(layout,"embedding.weight",g.Vocabulary,g.Hidden);
+    if (!embeddingBinding.Ok) { return Refuse("WeightShape:embedding.weight"); }
+    bindings.Push(embeddingBinding);
+    for i in 0..config.Depth {
+        const root="layers."+ToString(i)+".";
+        const inputNormBinding=Find(layout,root+"input_norm.weight",g.Hidden,0);
+        if (!inputNormBinding.Ok) { return Refuse("WeightShape:"+root+"input_norm.weight"); }
+        bindings.Push(inputNormBinding);
+        const queryBinding=Find(layout,root+"query.weight",g.KeyFeatures,g.Hidden);
+        if (!queryBinding.Ok) { return Refuse("WeightShape:"+root+"query.weight"); }
+        bindings.Push(queryBinding);
+        const keyBinding=Find(layout,root+"key.weight",g.KeyFeatures,g.Hidden);
+        if (!keyBinding.Ok) { return Refuse("WeightShape:"+root+"key.weight"); }
+        bindings.Push(keyBinding);
+        const valueBinding=Find(layout,root+"value.weight",g.ValueFeatures,g.Hidden);
+        if (!valueBinding.Ok) { return Refuse("WeightShape:"+root+"value.weight"); }
+        bindings.Push(valueBinding);
+        const attentionOutputBinding=Find(layout,root+"attention_output.weight",g.Hidden,g.ValueFeatures);
+        if (!attentionOutputBinding.Ok) { return Refuse("WeightShape:"+root+"attention_output.weight"); }
+        bindings.Push(attentionOutputBinding);
+        const postNormBinding=Find(layout,root+"post_norm.weight",g.Hidden,0);
+        if (!postNormBinding.Ok) { return Refuse("WeightShape:"+root+"post_norm.weight"); }
+        bindings.Push(postNormBinding);
+        const gateBinding=Find(layout,root+"gate.weight",g.FeedForward,g.Hidden);
+        if (!gateBinding.Ok) { return Refuse("WeightShape:"+root+"gate.weight"); }
+        bindings.Push(gateBinding);
+        const upBinding=Find(layout,root+"up.weight",g.FeedForward,g.Hidden);
+        if (!upBinding.Ok) { return Refuse("WeightShape:"+root+"up.weight"); }
+        bindings.Push(upBinding);
+        const downBinding=Find(layout,root+"down.weight",g.Hidden,g.FeedForward);
+        if (!downBinding.Ok) { return Refuse("WeightShape:"+root+"down.weight"); }
+        bindings.Push(downBinding);
+    }
+    const finalNormBinding=Find(layout,"final_norm.weight",g.Hidden,0);
+    if (!finalNormBinding.Ok) { return Refuse("WeightShape:final_norm.weight"); }
+    bindings.Push(finalNormBinding);
+    const vocabularyBinding=Find(layout,"vocabulary.weight",g.Vocabulary,g.Hidden);
+    if (!vocabularyBinding.Ok) { return Refuse("WeightShape:vocabulary.weight"); }
+    bindings.Push(vocabularyBinding);
+    const n=tokenIds.Len() as int64; const h=g.Hidden as int64; const d=g.KeyFeatures as int64;
+    const v=g.ValueFeatures as int64; const f=g.FeedForward as int64; const k=g.Vocabulary as int64;
+    const phase=n*(g.RotaryFeatures as int64/2); const depth=config.Depth as int64;
+    if (n < 1 || n > 4096 || maxElements < 1 || maxElements > 1048576 || maxMultiplyAdds < 1 || maxMultiplyAdds > 16777216) { return Refuse("GraphBudget"); }
+    const weightElements=2*h+2*h*d+2*h*v+3*h*f;
+    const blockElements=weightElements+7*n*h+4*n*d+2*n*v+3*n*f+n+2*phase;
+    if (depth*(blockElements+1)+2*k*h+4*n*h+n+h+n*k > maxElements) { return Refuse("GraphElementBudget"); }
+    const blockWork=n*(2*h*d+2*h*v+3*h*f)+(n*(n+1)/2)*(d+v);
+    if (depth*blockWork+n*k*h > maxMultiplyAdds) { return Refuse("GraphWorkBudget"); }
+    if (cosine.Len() as int64 != phase || sine.Len() as int64 != phase) { return Refuse("PhaseExtent"); }
+    // All shapes and cumulative graph budgets admitted before numeric decoding.
+    const decoded: List<WeightWindow.DecodedWindow> = List.New();
+    for i in 0..bindings.Len() {
+        const b=bindings.Get(i);
+        const values=WeightWindow.Decode(prefix,fileBytes,b.Name,0,b.Elements,b.Elements,16384,75,b.Begin as int64,checkpoint.Slice(b.Begin,b.End));
+        if (!values.Ok) { return Refuse("WeightDecode:"+b.Name+":"+values.Code); }
+        decoded.Push(values);
+    }
+    const layers: List<Block.BlockWeights> = List.New();
+    for i in 0..config.Depth {
+        const start=1+i*9;
+        layers.Push(new Block.BlockWeights {
+            InputNormScale:decoded.Get(start).Values, Query:decoded.Get(start+1).Values, Key:decoded.Get(start+2).Values,
+            Value:decoded.Get(start+3).Values, AttentionOutput:decoded.Get(start+4).Values, PostNormScale:decoded.Get(start+5).Values,
+            Gate:decoded.Get(start+6).Values, Up:decoded.Get(start+7).Values, Down:decoded.Get(start+8).Values
+        });
+    }
+    const end=1+config.Depth*9;
+    return Stack.RunDecoderStack(tokenIds,decoded.Get(0).Values,layers,decoded.Get(end).Values,decoded.Get(end+1).Values,
+        cosine,sine,g,maxElements,maxMultiplyAdds);
+}

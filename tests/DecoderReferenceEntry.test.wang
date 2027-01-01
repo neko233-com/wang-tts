@@ -1,0 +1,31 @@
+import "../src/Lib.wang" as WangTts;
+fn Nibble(ch: int32) -> int32 {
+    if (ch <= 57) { return ch-48; }
+    return ch-87;
+}
+fn Checkpoint() -> bytes {
+    const header=r#"{"embedding.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]},"layers.0.input_norm.weight":{"dtype":"F16","shape":[2],"data_offsets":[8,12]},"layers.0.query.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[12,20]},"layers.0.key.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[20,28]},"layers.0.value.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[28,36]},"layers.0.attention_output.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[36,44]},"layers.0.post_norm.weight":{"dtype":"F16","shape":[2],"data_offsets":[44,48]},"layers.0.gate.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[48,56]},"layers.0.up.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[56,64]},"layers.0.down.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[64,72]},"final_norm.weight":{"dtype":"F16","shape":[2],"data_offsets":[72,76]},"vocabulary.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[76,84]}}"#.AsBytes();
+    const hex="003c004000bc003c003c003c003c00000000003c003c00000000003c003c00000000003c0000000000000000003c003c0000000000000000003c00000000003c003c00000000003c003c003c003c00000000003c".AsBytes();
+    const output=Bytes.New(8+header.Len()+hex.Len()/2);
+    var length=header.Len();
+    for i in 0..8 { output[i]=length%256; length/=256; }
+    for i in 0..header.Len() { output[i+8]=header[i]; }
+    for i in 0..(hex.Len()/2) { output[8+header.Len()+i]=Nibble(hex[i*2])*16+Nibble(hex[i*2+1]); }
+    return output;
+}
+fn Pair(a: float64,b: float64) -> List<float64> { const x: List<float64> = List.New(); x.Push(a); x.Push(b); return x; }
+@Test
+fn ReferenceCheckpointPackageEntry() {
+    const config=r#"{"format":"DecoderReference1","depth":1,"vocabulary":2,"hidden":2,"keyFeatures":2,"valueFeatures":2,"feedForward":2,"rotaryFeatures":2,"rotaryLayout":"Interleaved","epsilonPico":500000000000}"#.AsBytes();
+    const checkpoint=Checkpoint();
+    AssertEq(checkpoint.Len(),1008);
+    const ids: List<int64> = List.New(); ids.Push(0); ids.Push(1);
+    const result=WangTts.RunReferenceCheckpoint(config,checkpoint,"20ca064af78c586d0de39b19bc0487e41b5bde01fa180a3b0ba357f000cbcaac","65ccec8bcedf0a683c5bcc07b7ec3288326fb7f4c33053c1c325bda00dabb8ab",ids,Pair(1.0,0.0),Pair(0.0,1.0),135,76);
+    Assert(result.Ok); AssertEq(result.Rows,2); AssertEq(result.Columns,2);
+    Assert(result.Values.Get(0)>0.577350266 && result.Values.Get(0)<0.577350273);
+    Assert(result.Values.Get(1)>1.154700535 && result.Values.Get(1)<1.154700542);
+    Assert(result.Values.Get(2)>-0.816496585 && result.Values.Get(2)<-0.816496577);
+    Assert(result.Values.Get(3)>0.816496577 && result.Values.Get(3)<0.816496585);
+    const bad=WangTts.RunReferenceCheckpoint(config,checkpoint,"20ca064af78c586d0de39b19bc0487e41b5bde01fa180a3b0ba357f000cbcaac","65ccec8bcedf0a683c5bcc07b7ec3288326fb7f4c33053c1c325bda00dabb8ab",ids,Pair(1.0,0.0),Pair(0.0,1.0),135,75);
+    AssertEq(bad.Code,"GraphWorkBudget"); AssertEq(bad.Values.Len(),0);
+}

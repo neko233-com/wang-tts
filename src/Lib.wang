@@ -12,6 +12,7 @@ import "./CtcText.wang" as CtcText;
 import "./TransformerBlock.wang" as TransformerBlock;
 import "./GroupedAttention.wang" as GroupedAttention;
 import "./DecoderStack.wang" as DecoderStack;
+import "./DecoderReference.wang" as DecoderReference;
 
 pub class VoiceProfile {
     Id: string;
@@ -212,4 +213,9 @@ pub fn AttendCachedGrouped(query: List<float64>, keyCache: List<float64>, valueC
 // Bounded typed causal decoder stack: caller owns geometry and ordered layers.
 pub fn RunDecoderStack(tokenIds: List<int64>, embedding: List<float64>, layers: List<TransformerBlock.BlockWeights>, finalScale: List<float64>, vocabularyWeights: List<float64>, cosine: List<float64>, sine: List<float64>, geometry: DecoderStack.DecoderGeometry, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
     return DecoderStack.RunDecoderStack(tokenIds,embedding,layers,finalScale,vocabularyWeights,cosine,sine,geometry,maxElements,maxMultiplyAdds);
+}
+
+// Closed small reference checkpoint profile; caller provides trusted byte identities.
+pub fn RunReferenceCheckpoint(configBytes: bytes, checkpoint: bytes, expectedConfigIdentity: string, expectedCheckpointIdentity: string, tokenIds: List<int64>, cosine: List<float64>, sine: List<float64>, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    return DecoderReference.RunReferenceCheckpoint(configBytes,checkpoint,expectedConfigIdentity,expectedCheckpointIdentity,tokenIds,cosine,sine,maxElements,maxMultiplyAdds);
 }
