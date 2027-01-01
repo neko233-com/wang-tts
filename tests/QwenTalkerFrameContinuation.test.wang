@@ -1,0 +1,142 @@
+import "../src/QwenTalkerFrameContinuation.wang" as Frame;
+import "../src/QwenTalkerFirstCodec.wang" as First;
+import "../src/QwenTalkerPrefill.wang" as Prefill;
+import "../src/VerifiedGroupedStack.wang" as Stack;
+import "../src/VerifiedGroupedLayer.wang" as Layer;
+import "../src/GroupedTransformerBlock.wang" as Block;
+import "../src/VerifiedQwenInput.wang" as Input;
+fn Pair(a: float64,b: float64) -> List<float64> { const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result; }
+fn Spec(name: string,digest: string) -> Layer.VerifiedLayerTensor {
+    const hashes: List<string> = List.New(); hashes.Push(digest);
+    return new Layer.VerifiedLayerTensor { Name:name, RangeSha256:hashes };
+}
+fn Fixture() -> Layer.VerifiedLayerFile {
+    const tensors: List<Layer.VerifiedLayerTensor> = List.New();
+    tensors.Push(Spec("inputNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("query","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("key","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("value","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("queryNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("keyNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("attentionOutput","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"));
+    tensors.Push(Spec("gate","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("up","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    tensors.Push(Spec("down","83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895"));
+    return new Layer.VerifiedLayerFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:tensors };
+}
+fn Geometry() -> Block.GroupedBlockGeometry {
+    return new Block.GroupedBlockGeometry { Hidden:2, QueryHeads:1, KeyValueHeads:1, HeadFeatures:2,
+        FeedForward:2, RotaryFeatures:2, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+}
+fn Budget() -> Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:11, MaxWindowBytes:8, MaxElements:96,
+        MaxWork:36, MaxTileWork:8, MaxRawWeightBytes:144 };
+}
+fn Near(actual: float64,expected: float64) { Assert(Math.Abs(actual-expected)<0.00000001); }
+fn StackFileFixture(badHead: bool) -> Stack.VerifiedStackFile {
+    const layers: List<Layer.VerifiedLayerFile> = List.New(); layers.Push(Fixture()); layers.Push(Fixture());
+    var digest="83f5ca1b7705240bc3fba1d3ddbfe8db67989a32c127fee3335ee34462e60895";
+    if (badHead) { digest="0000000000000000000000000000000000000000000000000000000000000000"; }
+    return new Stack.VerifiedStackFile { Layers:layers,
+        FinalNorm:Spec("postNorm","db0405050689e5d3aea1cd7d7f509a19beca2cef76c6a2dddc454951496c9763"),
+        Head:Spec("query",digest) };
+}
+fn Prior(depth: int32) -> List<Stack.VerifiedStackCache> {
+    const result: List<Stack.VerifiedStackCache> = List.New();
+    for i in 0..depth { result.Push(new Stack.VerifiedStackCache { Keys:List.New(), Values:List.New() }); }
+    return result;
+}
+fn StackBudget() -> Stack.VerifiedStackBudget {
+    return new Stack.VerifiedStackBudget { LayerBudget:Budget(), MaxRetainedElements:160, MaxTotalWork:76, MaxTotalRawBytes:440 };
+}
+
+fn Phase()->First.TalkerPhaseGeometry {
+    return new First.TalkerPhaseGeometry { Theta:1000000.0, Temporal:1, Height:0, Width:0 };
+}
+fn FrameBudget()->Layer.VerifiedLayerBudget {
+    return new Layer.VerifiedLayerBudget { MaxHeaderBytes:4096, MaxTensors:11, MaxWindowBytes:8, MaxElements:8,
+        MaxWork:34, MaxTileWork:1, MaxRawWeightBytes:128 };
+}
+fn Ids()->List<int64> {
+    const ids:List<int64> = List.New(); for i in 0..16 { ids.Push((i%2) as int64); } return ids;
+}
+fn Embeddings()->List<float64> {
+    const rows:List<float64> = List.New();
+    for i in 0..16 { if (i%2==0) { rows.Push(1.0); rows.Push(0.0); } else { rows.Push(0.0); rows.Push(1.0); } }
+    return rows;
+}
+fn RowFile(id:int32,bad:bool)->Input.VerifiedInputFile {
+    var digest="8a35e022834c66c1bb63cd3cfa093bc95c91f2d7d5f701535471005f0ef8a4d2";
+    if (id==1) { digest="e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c"; }
+    if (bad) { digest="0000000000000000000000000000000000000000000000000000000000000000"; }
+    const specs:List<Layer.VerifiedLayerTensor> = List.New(); specs.Push(Spec("query",digest));
+    return new Input.VerifiedInputFile { Path:"tests/fixtures/VerifiedGroupedLayer.bin", Bytes:768,
+        PrefixSha256:"b40f90fb3f41c61d557cec925f23c293a6d4df41d800abf86730b49c60bf7960", Tensors:specs };
+}
+fn RowFiles(bad:bool)->List<Input.VerifiedInputFile> {
+    const files:List<Input.VerifiedInputFile> = List.New();
+    for i in 0..16 { files.Push(RowFile(i%2,bad && i==15)); }
+    return files;
+}
+fn ZeroIds()->List<int64> {
+    const ids:List<int64> = List.New(); for i in 0..16 { ids.Push(0); } return ids;
+}
+fn OneRowFiles()->List<Input.VerifiedInputFile> {
+    const files:List<Input.VerifiedInputFile> = List.New(); files.Push(RowFile(0,false));
+    for i in 1..16 {
+        const specs:List<Layer.VerifiedLayerTensor> = List.New(); specs.Push(Spec("query","8a35e022834c66c1bb63cd3cfa093bc95c91f2d7d5f701535471005f0ef8a4d2"));
+        files.Push(new Input.VerifiedInputFile { Path:"tests/fixtures/QwenFrameOneRow.bin", Bytes:76,
+            PrefixSha256:"0e32d264a418ff817344735ced7e98bd5102789f9b2daae8ea02a936dabe495d", Tensors:specs });
+    }
+    return files;
+}
+fn Initial()->First.FirstCodecScores {
+    const prefill=new Prefill.QwenPrefillRows { Ok:true, Code:"", Rows:1, Hidden:2, Values:Pair(1.0,2.0), TrailingText:Pair(0.0,0.0), Work:0 };
+    return First.RunFirstCodecReference(prefill,StackFileFixture(false),Geometry(),Phase(),2,1,1,8,6,StackBudget());
+}
+@Test
+fn OrderedFrameSumPadAndNumericBounds() {
+    const ids=Ids(); const rows=Embeddings(); const pad=Pair(0.25,-0.5);
+    const result=Frame.ComposeCodecFrame(ids,2,2,rows,pad,36,34);
+    Assert(result.Ok); AssertEq(result.Groups,16); Near(result.Values.Get(0),8.25); Near(result.Values.Get(1),7.5);
+    AssertEq(Frame.ComposeCodecFrame(ids,2,2,rows,pad,35,34).Code,"FrameElementBudget");
+    AssertEq(Frame.ComposeCodecFrame(ids,2,2,rows,pad,36,33).Code,"FrameWorkBudget");
+    ids.Set(15,2); AssertEq(Frame.ComposeCodecFrame(ids,2,2,rows,pad,36,34).Code,"InvalidFrame");
+    ids.Set(15,1); rows.Set(0,1000000000000.0);
+    const bad=Frame.ComposeCodecFrame(ids,2,2,rows,pad,36,34);
+    AssertEq(bad.Code,"FrameSumValue"); AssertEq(bad.Values.Len(),0);
+}
+@Test
+fn ActualSixteenHeldRowsAndCachedTalkerNextScore() {
+    const first=Initial(); Assert(first.Ok); AssertEq(first.Caches.Len(),2);
+    const ids=Ids(); const files=RowFiles(false); const pad=Pair(0.25,-0.5);
+    const frame=Frame.GatherVerifiedCodecFrame(ids,2,2,files,2,pad,FrameBudget());
+    Assert(frame.Ok); Near(frame.Values.Get(0),8.25); Near(frame.Values.Get(1),7.5);
+    const next=Frame.RunVerifiedTalkerFrameReference(ZeroIds(),OneRowFiles(),2,pad,StackFileFixture(false),first.Caches,1,8,Geometry(),
+        Phase(),2,1,1,6,FrameBudget(),StackBudget());
+    Assert(next.Ok); AssertEq(next.Ids.Len(),2); AssertEq(next.Ids.Get(0),0); AssertEq(next.Ids.Get(1),1);
+    Near(next.Scores.Get(0),1.4133348475964271); Near(next.Scores.Get(1),0.049845761177751406);
+    Near(next.LastHidden.Get(0),1.4133348475964271);
+    AssertEq(next.Caches.Len(),2); AssertEq(next.Caches.Get(1).Keys.Len(),4);
+    Near(next.Caches.Get(1).Keys.Get(2),0.7573884128976406); Near(next.Caches.Get(1).Keys.Get(3),1.1943034756754172);
+    Near(next.Caches.Get(1).Values.Get(2),1.4141911308921302);
+    AssertEq(first.Caches.Get(1).Keys.Len(),2); Near(pad.Get(0),0.25);
+}
+@Test
+fn FrameAtomicLateRangeRawAndProfileRefusals() {
+    const ids=Ids(); const pad=Pair(0.25,-0.5); const bad=Frame.GatherVerifiedCodecFrame(ids,2,2,RowFiles(true),2,pad,FrameBudget());
+    Assert(!bad.Ok); Assert(bad.Code.StartsWith("Group:15:")); AssertEq(bad.Values.Len(),0);
+    const budget=FrameBudget(); budget.MaxRawWeightBytes=127;
+    AssertEq(Frame.GatherVerifiedCodecFrame(ids,2,2,RowFiles(false),2,pad,budget).Code,"FrameRawBudget");
+    const first=Initial(); Assert(first.Ok);
+    const total=StackBudget(); total.MaxTotalRawBytes=439;
+    const refused=Frame.RunVerifiedTalkerFrameReference(ZeroIds(),OneRowFiles(),2,pad,StackFileFixture(false),first.Caches,1,8,Geometry(),
+        Phase(),2,1,1,6,FrameBudget(),total);
+    AssertEq(refused.Code,"Stack:StackRawWeightBudget"); AssertEq(refused.Caches.Len(),0); AssertEq(refused.Scores.Len(),0);
+    const fixedPad:List<float64> = List.New(); for i in 0..1024 { fixedPad.Push(0.0); }
+    AssertEq(Frame.RunQwen3TtsBase06VerifiedFrameContinuation(ids,RowFiles(false),fixedPad,StackFileFixture(false),first.Caches,1,6,FrameBudget(),StackBudget()).Code,"ProfileLayerCount");
+    ids.Set(0,2150);
+    AssertEq(Frame.RunQwen3TtsBase06VerifiedFrameContinuation(ids,RowFiles(false),fixedPad,StackFileFixture(false),first.Caches,1,6,FrameBudget(),StackBudget()).Code,"InvalidFrame");
+}

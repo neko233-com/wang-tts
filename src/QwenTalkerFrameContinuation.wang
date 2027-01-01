@@ -1,0 +1,216 @@
+// Qwen3-TTS non-ICL full selected frame to next talker-score reference.
+// Caller chooses sixteen ordinary code IDs. No RNG or audio synthesis.
+import "./QwenTalkerFirstCodec.wang" as First;
+import "./VerifiedQwenInput.wang" as Input;
+import "./VerifiedGroupedLayer.wang" as Layer;
+import "./VerifiedGroupedStack.wang" as Stack;
+import "./GroupedTransformerBlock.wang" as Block;
+import "./VerifiedTensorFile.wang" as Weight;
+import "./MultimodalRotaryPhase.wang" as Rope;
+pub class CodecFrameRows {
+    Ok: bool;
+    Code: string;
+    Groups: int32;
+    Values: List<float64>;
+}
+fn FrameFailure(code:string)->CodecFrameRows {
+    return new CodecFrameRows { Ok:false, Code:code, Groups:0, Values:List.New() };
+}
+fn ScoreFailure(code:string)->First.FirstCodecScores {
+    return new First.FirstCodecScores { Ok:false, Code:code, Rows:0, Hidden:0, Ids:List.New(), Scores:List.New(), LastHidden:List.New(), Caches:List.New() };
+}
+fn Valid(v:float64)->bool {
+    if (v!=v) { return false; }
+    return v>=-1000000000000.0 && v<=1000000000000.0;
+}
+fn Finite(values:List<float64>)->bool {
+    for i in 0..values.Len() { if (!Valid(values.Get(i))) { return false; } }
+    return true;
+}
+fn ValidIds(ids:List<int64>,ordinary:int32,hidden:int32,pad:List<float64>)->bool {
+    if (ids.Len()!=16 || ordinary<1 || ordinary>65536 || hidden<1 || hidden>4096 ||
+        pad.Len()!=hidden || !Finite(pad)) { return false; }
+    for i in 0..16 { if (ids.Get(i)<0 || ids.Get(i)>=ordinary as int64) { return false; } }
+    return true;
+}
+// Token-major ordered group vectors, followed by the non-ICL pad.
+// Do not treat caller numeric vectors as authenticated embedding bytes.
+pub fn ComposeCodecFrame(ids:List<int64>,ordinary:int32,hidden:int32,embeddings:List<float64>,pad:List<float64>,
+    maxElements:int64,maxWork:int64)->CodecFrameRows {
+    if (!ValidIds(ids,ordinary,hidden,pad) || maxElements<1 || maxElements>1048576 || maxWork<1 ||
+        maxWork>16777216 || embeddings.Len()!=16*hidden || !Finite(embeddings)) { return FrameFailure("InvalidFrame"); }
+    if (18*hidden as int64>maxElements) { return FrameFailure("FrameElementBudget"); }
+    if (17*hidden as int64>maxWork) { return FrameFailure("FrameWorkBudget"); }
+    const output:List<float64> = List.New();
+    for j in 0..hidden {
+        var total=0.0;
+        for i in 0..16 {
+            total+=embeddings.Get(i*hidden+j);
+            if (!Valid(total)) { return FrameFailure("FrameSumValue"); }
+        }
+        total+=pad.Get(j);
+        if (!Valid(total)) { return FrameFailure("FrameSumValue"); }
+        output.Push(total);
+    }
+    return new CodecFrameRows { Ok:true, Code:"", Groups:16, Values:output };
+}
+fn Digest(value:string)->bool {
+    if (value.Len()!=64) { return false; }
+    const bytes=value.AsBytes(); if (bytes.Len()!=64) { return false; }
+    for i in 0..64 {
+        const c=bytes[i];
+        if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }
+    }
+    return true;
+}
+fn ValidFile(file:Input.VerifiedInputFile)->bool {
+    if (file.Path.Len()<1 || file.Path.Len()>4096 || file.Bytes<10 || !Digest(file.PrefixSha256) ||
+        file.Tensors.Len()!=1) { return false; }
+    const spec=file.Tensors.Get(0);
+    return spec.Name.Len()>=1 && spec.Name.Len()<=4096 && spec.RangeSha256.Len()==1 && Digest(spec.RangeSha256.Get(0));
+}
+fn FrameBudgetValid(b:Layer.VerifiedLayerBudget)->bool {
+    if (b.MaxElements<1 || b.MaxElements>1048576 || b.MaxWork<1 || b.MaxWork>16777216 ||
+        b.MaxRawWeightBytes<1 || b.MaxRawWeightBytes>1073741824) { return false; }
+    return b.MaxHeaderBytes>=2 && b.MaxHeaderBytes<=1048576 && b.MaxTensors>=1 && b.MaxTensors<=4096 &&
+        b.MaxWindowBytes>=1 && b.MaxWindowBytes<=1048576;
+}
+// Explicit sixteen caller-provided row files; only one active decoded row
+// retained while accumulating. Validates all manifest shapes before I/O.
+pub fn GatherVerifiedCodecFrame(ids:List<int64>,ordinary:int32,hidden:int32,files:List<Input.VerifiedInputFile>,
+    firstTableRows:int64,pad:List<float64>,b:Layer.VerifiedLayerBudget)->CodecFrameRows {
+    if (!ValidIds(ids,ordinary,hidden,pad) || !FrameBudgetValid(b) || files.Len()!=16 ||
+        firstTableRows<ordinary as int64 || firstTableRows>2147483647) { return FrameFailure("InvalidFrame"); }
+    if (4*hidden as int64>b.MaxElements) { return FrameFailure("FrameElementBudget"); }
+    if (17*hidden as int64>b.MaxWork) { return FrameFailure("FrameWorkBudget"); }
+    if (64*hidden as int64>b.MaxRawWeightBytes) { return FrameFailure("FrameRawBudget"); }
+    for i in 0..16 { if (!ValidFile(files.Get(i))) { return FrameFailure("InvalidFrameSpec:"+ToString(i)); } }
+    const output:List<float64> = List.New(); for j in 0..hidden { output.Push(0.0); }
+    const room=b.MaxElements-2*hidden as int64;
+    for i in 0..16 {
+        const file=files.Get(i); const spec=file.Tensors.Get(0);
+        var tableRows=ordinary as int64; if (i==0) { tableRows=firstTableRows; }
+        const selected:List<int64> = List.New(); selected.Push(ids.Get(i));
+        const read=Weight.GatherVerifiedRows(file.Path,file.Bytes,file.PrefixSha256,spec.Name,tableRows,hidden,selected,spec.RangeSha256,
+            b.MaxHeaderBytes,b.MaxTensors,b.MaxWindowBytes,4*hidden as int64,room);
+        if (!read.Ok) { return FrameFailure("Group:"+ToString(i)+":"+read.Code); }
+        if (read.Values.Len()!=hidden || !Finite(read.Values)) { return FrameFailure("InvalidGroupValue"); }
+        for j in 0..hidden {
+            const total=output.Get(j)+read.Values.Get(j);
+            if (!Valid(total)) { return FrameFailure("FrameSumValue"); }
+            output.Set(j,total);
+        }
+    }
+    for j in 0..hidden {
+        const total=output.Get(j)+pad.Get(j);
+        if (!Valid(total)) { return FrameFailure("FrameSumValue"); }
+        output.Set(j,total);
+    }
+    return new CodecFrameRows { Ok:true, Code:"", Groups:16, Values:output };
+}
+fn ValidStackBudget(b:Stack.VerifiedStackBudget)->bool {
+    const l=b.LayerBudget;
+    if (l.MaxElements<1 || l.MaxElements>1048576 || l.MaxWork<1 || l.MaxWork>1073741824 ||
+        l.MaxTileWork<1 || l.MaxTileWork>16777216 || l.MaxRawWeightBytes<1 || l.MaxRawWeightBytes>1073741824) { return false; }
+    return l.MaxHeaderBytes>=2 && l.MaxHeaderBytes<=1048576 && l.MaxTensors>=1 && l.MaxTensors<=4096 &&
+        l.MaxWindowBytes>=1 && l.MaxWindowBytes<=1048576;
+}
+fn ValidContinuation(past:int32,maxPosition:int32,g:Block.GroupedBlockGeometry,prior:List<Stack.VerifiedStackCache>,
+    depth:int32,vocabulary:int32,ordinary:int32,eos:int32,maxPhaseElements:int64,b:Stack.VerifiedStackBudget)->bool {
+    if (past<1 || maxPosition<2 || maxPosition>65536 || past>=maxPosition || g.Hidden<1 || g.Hidden>4096 ||
+        g.RotaryLayout!="SplitHalf" || g.RotaryFeatures<2 || g.RotaryFeatures>g.HeadFeatures || g.RotaryFeatures%2!=0 ||
+        g.QueryHeads<1 || g.QueryHeads>128 || g.KeyValueHeads<1 || g.KeyValueHeads>g.QueryHeads || g.QueryHeads%g.KeyValueHeads!=0 ||
+        g.HeadFeatures<2 || g.HeadFeatures>4096 || g.QueryHeads*g.HeadFeatures>4096 || g.FeedForward<1 || g.FeedForward>65536 ||
+        g.Epsilon!=g.Epsilon || !(g.Epsilon>=0.000000000001 && g.Epsilon<=1.0) || depth<1 || depth>32 || prior.Len()!=depth) { return false; }
+    if (!ValidStackBudget(b) || vocabulary<2 || vocabulary>65536 || ordinary<1 || ordinary>=vocabulary || eos<ordinary || eos>=vocabulary ||
+        maxPhaseElements<1 || maxPhaseElements>1048576 || b.MaxRetainedElements<1 || b.MaxRetainedElements>16777216 ||
+        b.MaxTotalWork<1 || b.MaxTotalWork>68719476736 || b.MaxTotalRawBytes<1 || b.MaxTotalRawBytes>68719476736) { return false; }
+    const count=past as int64*g.KeyValueHeads as int64*g.HeadFeatures as int64;
+    if (2*count*depth as int64>b.MaxRetainedElements) { return false; }
+    for i in 0..prior.Len() {
+        const cache=prior.Get(i);
+        if (cache.Keys.Len() as int64!=count || cache.Values.Len() as int64!=count ||
+            !Finite(cache.Keys) || !Finite(cache.Values)) { return false; }
+    }
+    return true;
+}
+fn Reduce(b:Stack.VerifiedStackBudget,extra:int64,raw:int64)->Stack.VerifiedStackBudget {
+    const l=b.LayerBudget;
+    const budget=new Layer.VerifiedLayerBudget { MaxHeaderBytes:l.MaxHeaderBytes, MaxTensors:l.MaxTensors, MaxWindowBytes:l.MaxWindowBytes,
+        MaxElements:l.MaxElements, MaxWork:l.MaxWork, MaxTileWork:l.MaxTileWork, MaxRawWeightBytes:l.MaxRawWeightBytes };
+    return new Stack.VerifiedStackBudget { LayerBudget:budget, MaxRetainedElements:b.MaxRetainedElements-extra,
+        MaxTotalWork:b.MaxTotalWork, MaxTotalRawBytes:b.MaxTotalRawBytes-raw };
+}
+fn Continue(values:List<float64>,file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,past:int32,
+    maxPosition:int32,g:Block.GroupedBlockGeometry,phase:First.TalkerPhaseGeometry,vocabulary:int32,ordinary:int32,eos:int32,
+    maxPhaseElements:int64,b:Stack.VerifiedStackBudget,extraRaw:int64,extraCaller:int64)->First.FirstCodecScores {
+    if (!ValidContinuation(past,maxPosition,g,prior,file.Layers.Len(),vocabulary,ordinary,eos,maxPhaseElements,b) ||
+        values.Len()!=g.Hidden || !Finite(values)) { return ScoreFailure("InvalidContinuation"); }
+    const extra=g.Hidden as int64+2*(ordinary as int64+1)+3+extraCaller;
+    if (extra>=b.MaxRetainedElements || extraRaw>=b.MaxTotalRawBytes) { return ScoreFailure("ContinuationBudget"); }
+    const positions=First.BuildUnpaddedTalkerAxes(1,past,maxPosition);
+    const priorElements=2*past as int64*g.KeyValueHeads as int64*g.HeadFeatures as int64*prior.Len() as int64;
+    var cap=maxPhaseElements; const available=b.MaxRetainedElements-priorElements-values.Len() as int64-extraCaller;
+    if (cap>available) { cap=available; }
+    const rotary=Rope.BuildDefaultMultimodalPhases(positions,1,g.RotaryFeatures,phase.Theta,phase.Temporal,phase.Height,phase.Width,true,cap);
+    if (!rotary.Ok) { return ScoreFailure("Phases:"+rotary.Code); }
+    const stack=Stack.RunVerifiedGroupedStack(values,file,prior,past,rotary.Cosine,rotary.Sine,1,g,vocabulary,Reduce(b,extra,extraRaw));
+    if (!stack.Ok) { return ScoreFailure("Stack:"+stack.Code); }
+    const selected=First.SelectFirstCodecScores(stack.Logits,stack.Normalized,1,g.Hidden,vocabulary,ordinary,eos,b.MaxRetainedElements);
+    if (!selected.Ok) { return ScoreFailure(selected.Code); }
+    return new First.FirstCodecScores { Ok:true, Code:"", Rows:1, Hidden:g.Hidden, Ids:selected.Ids,
+        Scores:selected.Scores, LastHidden:selected.LastHidden, Caches:stack.Caches };
+}
+// Generic, explicit scaled continuation. No source authentication is
+// inferred from a caller numeric vector or mutable cache receipt.
+pub fn ContinueTalkerReference(values:List<float64>,file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,past:int32,
+    maxPosition:int32,g:Block.GroupedBlockGeometry,phase:First.TalkerPhaseGeometry,vocabulary:int32,ordinary:int32,eos:int32,
+    maxPhaseElements:int64,b:Stack.VerifiedStackBudget)->First.FirstCodecScores {
+    return Continue(values,file,prior,past,maxPosition,g,phase,vocabulary,ordinary,eos,maxPhaseElements,b,0,0);
+}
+pub fn RunVerifiedTalkerFrameReference(ids:List<int64>,embeddingFiles:List<Input.VerifiedInputFile>,firstTableRows:int64,pad:List<float64>,
+    file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,past:int32,maxPosition:int32,g:Block.GroupedBlockGeometry,
+    phase:First.TalkerPhaseGeometry,vocabulary:int32,ordinary:int32,eos:int32,maxPhaseElements:int64,
+    frameBudget:Layer.VerifiedLayerBudget,b:Stack.VerifiedStackBudget)->First.FirstCodecScores {
+    if (!ValidContinuation(past,maxPosition,g,prior,file.Layers.Len(),vocabulary,ordinary,eos,maxPhaseElements,b)) { return ScoreFailure("InvalidContinuation"); }
+    const raw=64*g.Hidden as int64;
+    if (raw>=b.MaxTotalRawBytes) { return ScoreFailure("ContinuationBudget"); }
+    const priorElements=2*past as int64*g.KeyValueHeads as int64*g.HeadFeatures as int64*prior.Len() as int64;
+    if (priorElements+4*g.Hidden as int64>b.MaxRetainedElements) { return ScoreFailure("ContinuationBudget"); }
+    const frame=GatherVerifiedCodecFrame(ids,ordinary,g.Hidden,embeddingFiles,firstTableRows,pad,frameBudget);
+    if (!frame.Ok) { return ScoreFailure("Frame:"+frame.Code); }
+    return Continue(frame.Values,file,prior,past,maxPosition,g,phase,vocabulary,ordinary,eos,maxPhaseElements,b,raw,g.Hidden as int64);
+}
+fn FixedNames(file:Stack.VerifiedStackFile,embeddingFiles:List<Input.VerifiedInputFile>)->string {
+    if (file.Layers.Len()!=28) { return "ProfileLayerCount"; }
+    if (file.FinalNorm.Name!="talker.model.norm.weight" || file.Head.Name!="talker.codec_head.weight") { return "ProfileFinalTensorName"; }
+    const suffix:List<string> = List.New(); suffix.Push("input_layernorm.weight"); suffix.Push("self_attn.q_proj.weight");
+    suffix.Push("self_attn.k_proj.weight"); suffix.Push("self_attn.v_proj.weight"); suffix.Push("self_attn.q_norm.weight");
+    suffix.Push("self_attn.k_norm.weight"); suffix.Push("self_attn.o_proj.weight"); suffix.Push("post_attention_layernorm.weight");
+    suffix.Push("mlp.gate_proj.weight"); suffix.Push("mlp.up_proj.weight"); suffix.Push("mlp.down_proj.weight");
+    for i in 0..28 {
+        const layer=file.Layers.Get(i); if (layer.Tensors.Len()!=11) { return "ProfileLayerTensorCount"; }
+        const root="talker.model.layers."+ToString(i)+".";
+        for j in 0..11 { if (layer.Tensors.Get(j).Name!=root+suffix.Get(j)) { return "ProfileLayerTensorName"; } }
+    }
+    if (embeddingFiles.Len()!=16) { return "ProfileEmbeddingCount"; }
+    for i in 0..16 {
+        const embedding=embeddingFiles.Get(i); var name="talker.model.codec_embedding.weight";
+        if (i>0) { name="talker.code_predictor.model.codec_embedding."+ToString(i-1)+".weight"; }
+        if (!ValidFile(embedding) || embedding.Tensors.Get(0).Name!=name) { return "ProfileEmbeddingName:"+ToString(i); }
+    }
+    return "";
+}
+// Fixed 0.6B Base profile. A selected EOS must stop before a full frame;
+// all sixteen ordinary IDs are required here, with caller non-ICL pad.
+pub fn RunQwen3TtsBase06VerifiedFrameContinuation(ids:List<int64>,embeddingFiles:List<Input.VerifiedInputFile>,pad:List<float64>,
+    file:Stack.VerifiedStackFile,prior:List<Stack.VerifiedStackCache>,past:int32,maxPhaseElements:int64,
+    frameBudget:Layer.VerifiedLayerBudget,b:Stack.VerifiedStackBudget)->First.FirstCodecScores {
+    if (!ValidIds(ids,2048,1024,pad)) { return ScoreFailure("InvalidFrame"); }
+    const names=FixedNames(file,embeddingFiles); if (names!="") { return ScoreFailure(names); }
+    const g=new Block.GroupedBlockGeometry { Hidden:1024, QueryHeads:16, KeyValueHeads:8, HeadFeatures:128,
+        FeedForward:3072, RotaryFeatures:128, RotaryLayout:"SplitHalf", Epsilon:0.000001 };
+    const phase=new First.TalkerPhaseGeometry { Theta:1000000.0, Temporal:24, Height:20, Width:20 };
+    return RunVerifiedTalkerFrameReference(ids,embeddingFiles,3072,pad,file,prior,past,32768,g,phase,3072,2048,2150,
+        maxPhaseElements,frameBudget,b);
+}
