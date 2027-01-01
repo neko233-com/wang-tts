@@ -28,3 +28,7 @@ Use `WangTts.AnalyzeQ31` on explicitly authorized decoded Q31 PCM (mono/stereo 8
 ## CPU reference tensor math
 
 Public entry delegates `GatherEmbeddings`, `Dense`, `RmsNorm`; no internal import path needed. Direct module tests `tests/Tensor.test.wang` were verified on stock0 official Wang 1.1.0; package entry fixture `tests/TensorEntry.test.wang` is the focused consumer check. Explicit logical element and work budgets, not actual process memory/throughput guarantees; guard NaN before ordered comparisons. No model inference, GPU, quantization or speech generation. Refer to docs/Tensor.md for the bounded scalar profile.
+
+## Local acoustic features
+
+Use `WangTts.ExtractLogMelFrame` for caller-authorized decoded mono Q31 PCM: explicit start/window, periodic Hann, radix-2 FFT, |X|²/N² one-sided bins (no doubling), HTK-spaced triangles, natural-log energy floor, no Slaney scaling or implicit channel/sample-rate change. This is `WangLogMelHtkNatural1`, not model-compatible Whisper/SenseVoice/Omni proof. Respect logical scratch/byte caps and empty-band refusal. No audio capture/model/voice data or provider execution. Read docs/AudioFeatures.md and run only affected tests `tests/AudioFeatures.test.wang` or `tests/AudioFeaturesEntry.test.wang` using CWANG=0 single-worker Source/WBC/native. Do not claim semantic or performance support from reference features.

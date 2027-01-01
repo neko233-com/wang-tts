@@ -1,0 +1,24 @@
+import Binary;
+import "../src/Lib.wang" as WangTts;
+
+@Test
+fn AudioFeaturesPackageEntry() {
+    const pcm = Bytes.New(1600);
+    // Synthetic half-scale impulse exactly at periodic Hann center.
+    Binary.write_signed_le(pcm, 800, 4, 1073741824);
+    const result = WangTts.ExtractLogMelFrame(pcm, 16000, 0, 400, 512, 80, 0, 8000, 0.00000001, 1600, 1443);
+    Assert(result.Ok);
+    AssertEq(result.Format, "WangLogMelHtkNatural1");
+    AssertEq(result.WindowUsFloor, 25000);
+    AssertEq(result.Power.Len(), 257);
+    AssertEq(result.LogMelNatural.Len(), 80);
+    const dc = result.Power.Get(0);
+    const nyquist = result.Power.Get(256);
+    Assert(dc > 0.000000953674315 && dc < 0.000000953674318);
+    Assert(nyquist > 0.000000953674315 && nyquist < 0.000000953674318);
+    Assert(result.LogMelNatural.Get(0) > -18.420680743952367);
+    const refused = WangTts.ExtractLogMelFrame(pcm, 16000, 0, 400, 512, 80, 0, 8000, 0.00000001, 1600, 1442);
+    AssertEq(refused.Code, "ScratchBudget");
+    AssertEq(refused.Power.Len(), 0);
+    AssertEq(refused.LogMelNatural.Len(), 0);
+}

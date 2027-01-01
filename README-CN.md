@@ -20,3 +20,7 @@
 ## CPU 张量基础算子
 
 包入口提供 `GatherEmbeddings`、`Dense`、`RmsNorm`，使用行优先 binary64，严格检查逻辑元素预算、形状及计算工作量、有界有限数值和 NaN，失败不返回部分结果。纯 Wang 标量参考算子，不代表已经支持完整语音模型、GPU、量化、模型推理或语义理解。详见 [张量契约](docs/Tensor.md)。官方 Wang1.1.0 macOS ARM64 CWANG=0：直接源码严格检查通过，VM/WBC/Native 各4/4；另一个本地公共入口样例 VM/WBC/Native 各 1/1，包入口与样例严格所有权检查通过。未验证远程安装或其他平台。
+
+## 本地声学特征基础
+
+`ExtractLogMelFrame` 对已获授权、调用方明确选定的单声道 Q31 PCM 帧应用周期 Hann、radix-2 FFT，输出归一化单边频谱功率和 HTK 间隔的三角自然对数 Mel 特征。严格校验时间、形状、逻辑内存预算和空 Mel 频带；不进行模型推理、音高或情绪判断，不下载模型或真实音频。该独立约定不代表 Whisper/SenseVoice/Qwen Omni 前端兼容。详见 [声学特征契约](docs/AudioFeatures.md)。实际官方 Wang1.1.0 macOS ARM64 CWANG=0：严格检查 57 函数、3 模块、零诊断；4 个直接用例分别通过 VM/WBC/Native。另一个本地包入口样例分别通过 VM/WBC/Native 各 1/1，包入口与样例严格检查通过；未验证远程安装、吞吐量、语义质量或其他平台。

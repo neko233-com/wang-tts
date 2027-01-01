@@ -2,6 +2,7 @@ import Utf8;
 import "./SafeTensor.wang" as SafeTensor;
 import "./AudioAnalysis.wang" as AudioAnalysis;
 import "./Tensor.wang" as Tensor;
+import "./AudioFeatures.wang" as AudioFeatures;
 
 pub class VoiceProfile {
     Id: string;
@@ -129,4 +130,12 @@ pub fn Dense(input: List<float64>, weights: List<float64>, bias: List<float64>, 
 }
 pub fn RmsNorm(input: List<float64>, scale: List<float64>, rows: int32, features: int32, epsilon: float64, maxElements: int64) -> Tensor.TensorResult {
     return Tensor.RmsNorm(input,scale,rows,features,epsilon,maxElements);
+}
+
+// Bounded single-frame CPU FFT/log-Mel reference, not model inference.
+pub fn ExtractLogMelFrame(pcm: bytes, sampleRate: int32, startFrame: int64,
+    windowFrames: int32, fftSize: int32, melBands: int32, lowHz: int32, highHz: int32,
+    energyFloor: float64, maxPcmBytes: int64, maxScratchElements: int32) -> AudioFeatures.LogMelFrame {
+    return AudioFeatures.ExtractLogMelFrame(pcm, sampleRate, startFrame, windowFrames, fftSize,
+        melBands, lowHz, highHz, energyFloor, maxPcmBytes, maxScratchElements);
 }

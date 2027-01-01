@@ -1,0 +1,225 @@
+// Bounded mono Q31 short-time spectrum and HTK-spaced log-Mel reference.
+// This is a local acoustic feature frontend, not a model-specific profile.
+import Binary;
+
+pub class LogMelFrame {
+    Ok: bool;
+    Code: string;
+    Format: string;
+    SampleRate: int32;
+    StartFrame: int64;
+    WindowFrames: int32;
+    FftSize: int32;
+    MelBands: int32;
+    LowHz: int32;
+    HighHz: int32;
+    StartUsFloor: int64;
+    WindowUsFloor: int64;
+    EnergyFloor: float64;
+    Power: List<float64>;
+    LogMelNatural: List<float64>;
+}
+
+fn InvalidLogMelFrame(code: string) -> LogMelFrame {
+    return new LogMelFrame {
+        Ok: false, Code: code, Format: "", SampleRate: 0, StartFrame: 0,
+        WindowFrames: 0, FftSize: 0, MelBands: 0, LowHz: 0, HighHz: 0,
+        StartUsFloor: 0, WindowUsFloor: 0, EnergyFloor: 0.0,
+        Power: List.New(), LogMelNatural: List.New()
+    };
+}
+
+fn PowerOfTwo(size: int32) -> bool {
+    var n = size;
+    while (n > 1) {
+        if (n % 2 != 0) { return false; }
+        n = n / 2;
+    }
+    return n == 1;
+}
+
+// Caller supplies already-decoded mono PCM. No centering, padding outside
+// the admitted window, resampling, preemphasis or inferred channel mix.
+// Window is periodic Hann, followed by zero-padding to radix-2 FFT size.
+pub fn ExtractLogMelFrame(pcm: bytes, sampleRate: int32, startFrame: int64,
+    windowFrames: int32, fftSize: int32, melBands: int32, lowHz: int32, highHz: int32,
+    energyFloor: float64, maxPcmBytes: int64, maxScratchElements: int32) -> LogMelFrame {
+    if (sampleRate < 8000 || sampleRate > 192000 || fftSize < 32 || fftSize > 4096 ||
+        !PowerOfTwo(fftSize) || windowFrames < 16 || windowFrames > fftSize ||
+        melBands < 1 || melBands > 128 || lowHz < 0 || highHz <= lowHz ||
+        highHz > sampleRate / 2) {
+        return InvalidLogMelFrame("InvalidFeatureGeometry");
+    }
+    // Ordered comparison of NaN traps in Wang; reject unordered first.
+    if (energyFloor != energyFloor) { return InvalidLogMelFrame("InvalidEnergyFloor"); }
+    if (!(energyFloor >= 0.000000000001 && energyFloor <= 1.0)) {
+        return InvalidLogMelFrame("InvalidEnergyFloor");
+    }
+    if (maxPcmBytes < 1 || maxPcmBytes > 67108864 ||
+        maxScratchElements < 1 || maxScratchElements > 16384) {
+        return InvalidLogMelFrame("InvalidFeatureBudget");
+    }
+    const size = pcm.Len();
+    if (size < 4 || size % 4 != 0 || size as int64 > maxPcmBytes) {
+        return InvalidLogMelFrame("InvalidPcmExtent");
+    }
+    const totalFrames = size / 4;
+    if (startFrame < 0 || windowFrames > totalFrames ||
+        startFrame > totalFrames as int64 - windowFrames as int64) {
+        return InvalidLogMelFrame("InvalidFrameExtent");
+    }
+    const bins = fftSize / 2 + 1;
+    // Real + imaginary + retained power + Mel edges + retained log-Mel.
+    const elements = 2 * fftSize + bins + 2 * melBands + 2;
+    if (elements > maxScratchElements) { return InvalidLogMelFrame("ScratchBudget"); }
+
+    // Uniform spacing in ln(1 + f/700) is equivalent to HTK Mel spacing;
+    // multiplying by a constant would cancel in edge interpolation.
+    const edges: List<float64> = List.New();
+    const lo = Math.Log(1.0 + lowHz as float64 / 700.0);
+    const hi = Math.Log(1.0 + highHz as float64 / 700.0);
+    edges.Push(lowHz as float64);
+    for edge in 1..(melBands + 1) {
+        const mel = lo + (hi - lo) * edge as float64 / (melBands + 1) as float64;
+        const hz = 700.0 * (Math.Exp(mel) - 1.0);
+        if (hz != hz) { return InvalidLogMelFrame("InvalidMelGeometry"); }
+        if (!(hz > edges.Get(edge - 1) && hz < highHz as float64)) {
+            return InvalidLogMelFrame("InvalidMelGeometry");
+        }
+        edges.Push(hz);
+    }
+    edges.Push(highHz as float64);
+
+    // Preflight that every requested triangle contains at least one FFT bin
+    // with strictly positive weight. Never silently emit an empty filter.
+    for band in 0..melBands {
+        const left = edges.Get(band);
+        const right = edges.Get(band + 2);
+        var k = (left * fftSize as float64 / sampleRate as float64) as int32;
+        var positive = false;
+        while (k < bins) {
+            const hz = k as float64 * sampleRate as float64 / fftSize as float64;
+            if (hz >= right) { break; }
+            if (hz > left) { positive = true; break; }
+            k += 1;
+        }
+        if (!positive) { return InvalidLogMelFrame("EmptyMelBand"); }
+    }
+
+    const real: List<float64> = List.New();
+    const imag: List<float64> = List.New();
+    const tau = 6.283185307179586;
+    for i in 0..fftSize {
+        var value = 0.0;
+        if (i < windowFrames) {
+            const offset = ((startFrame as int32) + i) * 4;
+            const q31 = Binary.read_signed_le(pcm, offset, 4) as float64 / 2147483648.0;
+            const window = 0.5 - 0.5 * Math.Cos(tau * i as float64 / windowFrames as float64);
+            value = q31 * window;
+        }
+        real.Push(value);
+        imag.Push(0.0);
+    }
+
+    // Exact bit-reversal permutation via arithmetic reverse carry.
+    var reverse: int32 = 0;
+    for i in 0..fftSize {
+        if (i < reverse) {
+            const a = real.Get(i);
+            const b = real.Get(reverse);
+            real.Set(i, b);
+            real.Set(reverse, a);
+        }
+        var bit = fftSize / 2;
+        while (bit > 0 && reverse >= bit) {
+            reverse -= bit;
+            bit = bit / 2;
+        }
+        reverse += bit;
+    }
+
+    // In-place iterative radix-2 Cooley-Tukey FFT. One twiddle step per
+    // stage, reused by recurrence for each butterfly within the group.
+    var width: int32 = 2;
+    while (width <= fftSize) {
+        const half = width / 2;
+        const angle = -tau / width as float64;
+        const stepRe = Math.Cos(angle);
+        const stepIm = Math.Sin(angle);
+        var base: int32 = 0;
+        while (base < fftSize) {
+            var twRe = 1.0;
+            var twIm = 0.0;
+            for j in 0..half {
+                const a = base + j;
+                const b = a + half;
+                const ar = real.Get(a);
+                const ai = imag.Get(a);
+                const br = real.Get(b);
+                const bi = imag.Get(b);
+                const tr = br * twRe - bi * twIm;
+                const ti = br * twIm + bi * twRe;
+                real.Set(a, ar + tr);
+                imag.Set(a, ai + ti);
+                real.Set(b, ar - tr);
+                imag.Set(b, ai - ti);
+                const nextRe = twRe * stepRe - twIm * stepIm;
+                const nextIm = twRe * stepIm + twIm * stepRe;
+                twRe = nextRe;
+                twIm = nextIm;
+            }
+            base += width;
+        }
+        width *= 2;
+    }
+
+    // Unweighted one-sided bin power |X[k]|^2/N^2; no factor of two.
+    const power: List<float64> = List.New();
+    const normalizer = fftSize as float64 * fftSize as float64;
+    for k in 0..bins {
+        const re = real.Get(k);
+        const im = imag.Get(k);
+        const value = (re * re + im * im) / normalizer;
+        if (value != value) { return InvalidLogMelFrame("InvalidSpectrum"); }
+        if (!(value >= 0.0 && value <= 2.0)) { return InvalidLogMelFrame("InvalidSpectrum"); }
+        power.Push(value);
+    }
+
+    // Sparse triangular bands: only bins inside each support. Adjacent
+    // triangles overlap; each bin contributes to at most two interior bands.
+    const logMel: List<float64> = List.New();
+    for band in 0..melBands {
+        const left = edges.Get(band);
+        const center = edges.Get(band + 1);
+        const right = edges.Get(band + 2);
+        var k = (left * fftSize as float64 / sampleRate as float64) as int32;
+        var energy = 0.0;
+        while (k < bins) {
+            const hz = k as float64 * sampleRate as float64 / fftSize as float64;
+            if (hz >= right) { break; }
+            if (hz > left) {
+                var weight = 0.0;
+                if (hz <= center) { weight = (hz - left) / (center - left); }
+                else { weight = (right - hz) / (right - center); }
+                energy += power.Get(k) * weight;
+            }
+            k += 1;
+        }
+        if (energy != energy) { return InvalidLogMelFrame("InvalidMelEnergy"); }
+        if (!(energy >= 0.0 && energy <= bins as float64 * 2.0)) {
+            return InvalidLogMelFrame("InvalidMelEnergy");
+        }
+        if (energy < energyFloor) { energy = energyFloor; }
+        const logged = Math.Log(energy);
+        if (logged != logged) { return InvalidLogMelFrame("InvalidMelEnergy"); }
+        if (!(logged >= -128.0 && logged <= 128.0)) { return InvalidLogMelFrame("InvalidMelEnergy"); }
+        logMel.Push(logged);
+    }
+    return new LogMelFrame {
+        Ok: true, Code: "", Format: "WangLogMelHtkNatural1", SampleRate: sampleRate,
+        StartFrame: startFrame, WindowFrames: windowFrames, FftSize: fftSize, MelBands: melBands,
+        LowHz: lowHz, HighHz: highHz, StartUsFloor: startFrame * 1000000 / sampleRate as int64,
+        WindowUsFloor: windowFrames as int64 * 1000000 / sampleRate as int64,
+        EnergyFloor: energyFloor, Power: power, LogMelNatural: logMel
+    };
+}

@@ -1,0 +1,83 @@
+import Binary;
+import "../src/AudioFeatures.wang" as Features;
+
+fn NearFeature(actual: float64, expected: float64, epsilon: float64) -> bool {
+    if (actual != actual) { return false; }
+    return actual - expected <= epsilon && expected - actual <= epsilon;
+}
+
+@Test
+fn SilenceAndFrameGeometry() {
+    const pcm = Bytes.New(144);
+    const frame = Features.ExtractLogMelFrame(pcm, 16000, 2, 32, 32, 4, 0, 8000, 0.00000001, 144, 91);
+    Assert(frame.Ok);
+    AssertEq(frame.Format, "WangLogMelHtkNatural1");
+    AssertEq(frame.StartFrame, 2);
+    AssertEq(frame.StartUsFloor, 125);
+    AssertEq(frame.WindowUsFloor, 2000);
+    AssertEq(frame.WindowFrames, 32);
+    AssertEq(frame.FftSize, 32);
+    AssertEq(frame.Power.Len(), 17);
+    AssertEq(frame.LogMelNatural.Len(), 4);
+    for k in 0..17 { Assert(frame.Power.Get(k) == 0.0); }
+    for b in 0..4 { Assert(NearFeature(frame.LogMelNatural.Get(b), -18.420680743952367, 0.000000001)); }
+}
+
+@Test
+fn PeriodicHannExactDcSpectrum() {
+    const pcm = Bytes.New(144);
+    // Sentinels outside the admitted frame must not affect the result.
+    Binary.write_signed_le(pcm, 0, 4, -2147483648);
+    Binary.write_signed_le(pcm, 140, 4, 2147483647);
+    for i in 2..34 { Binary.write_signed_le(pcm, i * 4, 4, 1073741824); }
+    const frame = Features.ExtractLogMelFrame(pcm, 16000, 2, 32, 32, 4, 0, 8000, 0.00000001, 144, 91);
+    Assert(frame.Ok);
+    Assert(NearFeature(frame.Power.Get(0), 0.0625, 0.000000000001));
+    Assert(NearFeature(frame.Power.Get(1), 0.015625, 0.000000000001));
+    for k in 2..17 { Assert(frame.Power.Get(k) < 0.000000000001); }
+    AssertEq(Binary.read_signed_le(pcm, 0, 4), -2147483648);
+    AssertEq(Binary.read_signed_le(pcm, 140, 4), 2147483647);
+    AssertEq(Binary.read_signed_le(pcm, 8, 4), 1073741824);
+}
+
+@Test
+fn PaddedFrameIndependentDftAndMelOracle() {
+    const pcm = Bytes.New(96);
+    Binary.write_signed_le(pcm, 12, 4, 1073741824);
+    Binary.write_signed_le(pcm, 28, 4, -536870912);
+    Binary.write_signed_le(pcm, 44, 4, 268435456);
+    Binary.write_signed_le(pcm, 80, 4, -1073741824);
+    const frame = Features.ExtractLogMelFrame(pcm, 16000, 0, 24, 32, 4, 0, 8000, 0.00000001, 96, 91);
+    Assert(frame.Ok);
+    AssertEq(frame.WindowUsFloor, 1500);
+    Assert(NearFeature(frame.Power.Get(0), 0.0000072661771092863825, 0.000000000001));
+    Assert(NearFeature(frame.Power.Get(5), 0.00017458338821373928, 0.000000000001));
+    Assert(NearFeature(frame.Power.Get(12), 0.00019827161571239784, 0.000000000001));
+    Assert(NearFeature(frame.Power.Get(16), 0.000026182821742399062, 0.000000000001));
+    Assert(NearFeature(frame.LogMelNatural.Get(0), -10.510280633877938, 0.000000001));
+    Assert(NearFeature(frame.LogMelNatural.Get(1), -8.73340145632845, 0.000000001));
+    Assert(NearFeature(frame.LogMelNatural.Get(2), -8.241334581670797, 0.000000001));
+    Assert(NearFeature(frame.LogMelNatural.Get(3), -8.13165793447337, 0.000000001));
+}
+
+@Test
+fn InvalidFeatureRequestsReturnNoPartialOutput() {
+    const pcm = Bytes.New(128);
+    const budget = Features.ExtractLogMelFrame(pcm, 16000, 0, 32, 32, 4, 0, 8000, 0.00000001, 128, 90);
+    Assert(!budget.Ok);
+    AssertEq(budget.Code, "ScratchBudget");
+    AssertEq(budget.Power.Len(), 0);
+    AssertEq(budget.LogMelNatural.Len(), 0);
+    AssertEq(budget.WindowFrames, 0);
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 1, 32, 32, 4, 0, 8000, 0.00000001, 128, 91).Code, "InvalidFrameExtent");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, -1, 32, 32, 4, 0, 8000, 0.00000001, 128, 91).Code, "InvalidFrameExtent");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 16777217, 32, 32, 4, 0, 8000, 0.00000001, 128, 91).Code, "InvalidFrameExtent");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 0, 32, 48, 4, 0, 8000, 0.00000001, 128, 200).Code, "InvalidFeatureGeometry");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 0, 33, 32, 4, 0, 8000, 0.00000001, 128, 91).Code, "InvalidFeatureGeometry");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 0, 32, 32, 4, 0, 8001, 0.00000001, 128, 91).Code, "InvalidFeatureGeometry");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 0, 32, 32, 4, 0, 8000, Math.Sqrt(-1.0), 128, 91).Code, "InvalidEnergyFloor");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 0, 32, 32, 4, 0, 8000, 0.0, 128, 91).Code, "InvalidEnergyFloor");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 0, 32, 32, 4, 0, 8000, 0.00000001, 127, 91).Code, "InvalidPcmExtent");
+    AssertEq(Features.ExtractLogMelFrame(Bytes.New(127), 16000, 0, 32, 32, 4, 0, 8000, 0.00000001, 128, 91).Code, "InvalidPcmExtent");
+    AssertEq(Features.ExtractLogMelFrame(pcm, 16000, 0, 32, 32, 4, 0, 1, 0.00000001, 128, 91).Code, "EmptyMelBand");
+}
