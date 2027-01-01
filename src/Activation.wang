@@ -1,0 +1,95 @@
+// Bounded CPU binary64 reference activations for local model math.
+import "./Tensor.wang" as Tensor;
+fn Failure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok: false, Code: code, Rows: 0, Columns: 0, Values: List.New() };
+}
+fn Geometry(rows: int32, columns: int32, maxElements: int64) -> bool {
+    return rows >= 1 && rows <= 4096 && columns >= 1 && columns <= 4096 && maxElements >= 1 && maxElements <= 1048576;
+}
+fn ValidValue(value: float64) -> bool {
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn ValidValues(values: List<float64>) -> bool {
+    var index: int32 = 0;
+    while (index < values.Len()) {
+        if (!ValidValue(values.Get(index))) { return false; }
+        index += 1;
+    }
+    return true;
+}
+// Caller supplies finite nonpositive exponent. Below -750 the binary64
+// exponential rounds to zero. Avoid extreme arguments to the math backend.
+fn ExpNonpositive(value: float64) -> float64 {
+    if (value < -750.0) { return 0.0; }
+    return Math.Exp(value);
+}
+// Last-axis softmax on each independent row, no mask or arbitrary broadcasting.
+pub fn SoftmaxRows(input: List<float64>, rows: int32, columns: int32, maxElements: int64) -> Tensor.TensorResult {
+    if (!Geometry(rows,columns,maxElements)) { return Failure("InvalidGeometryOrBudget"); }
+    const elements = rows as int64 * columns as int64;
+    if (elements*2 > maxElements) { return Failure("ElementBudget"); }
+    if (input.Len() as int64 != elements) { return Failure("InvalidExtent"); }
+    if (!ValidValues(input)) { return Failure("InvalidValue"); }
+    const output: List<float64> = List.New();
+    var row: int32 = 0;
+    while (row < rows) {
+        const start = row*columns;
+        var largest = input.Get(start);
+        var column: int32 = 1;
+        while (column < columns) {
+            const value = input.Get(start+column);
+            if (value > largest) { largest = value; }
+            column += 1;
+        }
+        var sum = 0.0;
+        column = 0;
+        while (column < columns) {
+            const weight = ExpNonpositive(input.Get(start+column)-largest);
+            if (weight != weight) { return Failure("InvalidActivation"); }
+            if (!(weight >= 0.0 && weight <= 1.0)) { return Failure("InvalidActivation"); }
+            output.Push(weight);
+            sum += weight;
+            column += 1;
+        }
+        if (sum != sum) { return Failure("InvalidActivation"); }
+        if (!(sum >= 1.0 && sum <= columns as float64)) { return Failure("InvalidActivation"); }
+        column = 0;
+        while (column < columns) {
+            const value = output.Get(start+column)/sum;
+            if (value != value) { return Failure("InvalidActivation"); }
+            if (!(value >= 0.0 && value <= 1.0)) { return Failure("InvalidActivation"); }
+            output.Set(start+column,value);
+            column += 1;
+        }
+        row += 1;
+    }
+    return new Tensor.TensorResult { Ok: true, Code: "", Rows: rows, Columns: columns, Values: output };
+}
+// Split gate/value SwiGLU with alpha=1 and identical shapes, no broadcasting.
+pub fn SwiGlu(gate: List<float64>, linear: List<float64>, rows: int32, columns: int32, maxElements: int64) -> Tensor.TensorResult {
+    if (!Geometry(rows,columns,maxElements)) { return Failure("InvalidGeometryOrBudget"); }
+    const elements = rows as int64 * columns as int64;
+    if (elements*3 > maxElements) { return Failure("ElementBudget"); }
+    if (gate.Len() as int64 != elements || linear.Len() as int64 != elements) { return Failure("InvalidExtent"); }
+    if (!ValidValues(gate) || !ValidValues(linear)) { return Failure("InvalidValue"); }
+    const output: List<float64> = List.New();
+    var index: int32 = 0;
+    while (index < elements as int32) {
+        const x = gate.Get(index);
+        var sigmoid = 0.0;
+        if (x >= 0.0) {
+            sigmoid = 1.0 / (1.0+ExpNonpositive(-x));
+        } else {
+            const e = ExpNonpositive(x);
+            sigmoid = e / (1.0+e);
+        }
+        if (sigmoid != sigmoid) { return Failure("InvalidActivation"); }
+        if (!(sigmoid >= 0.0 && sigmoid <= 1.0)) { return Failure("InvalidActivation"); }
+        const value = (x*sigmoid)*linear.Get(index);
+        if (!ValidValue(value)) { return Failure("OutputValue"); }
+        output.Push(value);
+        index += 1;
+    }
+    return new Tensor.TensorResult { Ok: true, Code: "", Rows: rows, Columns: columns, Values: output };
+}

@@ -32,3 +32,9 @@ Public entry delegates `GatherEmbeddings`, `Dense`, `RmsNorm`; no internal impor
 ## Local acoustic features
 
 Use `WangTts.ExtractLogMelFrame` for caller-authorized decoded mono Q31 PCM: explicit start/window, periodic Hann, radix-2 FFT, |X|²/N² one-sided bins (no doubling), HTK-spaced triangles, natural-log energy floor, no Slaney scaling or implicit channel/sample-rate change. This is `WangLogMelHtkNatural1`, not model-compatible Whisper/SenseVoice/Omni proof. Respect logical scratch/byte caps and empty-band refusal. No audio capture/model/voice data or provider execution. Read docs/AudioFeatures.md and run only affected tests `tests/AudioFeatures.test.wang` or `tests/AudioFeaturesEntry.test.wang` using CWANG=0 single-worker Source/WBC/native. Do not claim semantic or performance support from reference features.
+
+## Model weight windows and activation math
+
+Public `PlanWeightWindow` and `DecodeWeightWindow` revalidate SafeTensor header metadata and compute an explicit signed64 absolute offset/byte extent, then decode exactly one caller-supplied F32/F16/BF16 window to finite binary64 values; NaN/Inf or length/offset inconsistency refuses without partial data. No file identity/provenance or actual I/O guarantee: caller independently verifies actual backing artifact length/hash and bytes. See docs/WeightWindow.md and exact direct/entry test groups.
+
+Public `SoftmaxRows` and `SwiGlu` expose bounded scalar CPU row softmax and split-gate activation, with NaN guard before ordered comparison, no device/model support or arbitrary axes. See docs/Activation.md. Run only changed test group on stock0 (VM/WBC/native), one worker, owned scratch cleanup; no real model checkpoint or private audio data in routine fixtures.

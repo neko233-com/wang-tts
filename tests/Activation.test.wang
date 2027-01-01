@@ -1,0 +1,76 @@
+import "../src/Activation.wang" as Activation;
+import "../src/Tensor.wang" as Tensor;
+
+fn Two(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New();
+    result.Push(a); result.Push(b);
+    return result;
+}
+fn Three(a: float64,b: float64,c: float64) -> List<float64> {
+    const result: List<float64> = List.New();
+    result.Push(a); result.Push(b); result.Push(c);
+    return result;
+}
+fn Near(actual: float64, expected: float64) -> bool {
+    if (actual != actual) { return false; }
+    return actual-expected < 0.000000001 && expected-actual < 0.000000001;
+}
+@Test
+fn StableSoftmaxRowsAndDense() {
+    const logits = Three(1.0,2.0,3.0);
+    logits.Push(1001.0); logits.Push(1002.0); logits.Push(1003.0);
+    const result = Activation.SoftmaxRows(logits,2,3,12);
+    Assert(result.Ok);
+    AssertEq(result.Rows,2); AssertEq(result.Columns,3);
+    Assert(Near(result.Values.Get(0),0.09003057317038046));
+    Assert(Near(result.Values.Get(1),0.24472847105479764));
+    Assert(Near(result.Values.Get(2),0.6652409557748218));
+    Assert(Near(result.Values.Get(0)+result.Values.Get(1)+result.Values.Get(2),1.0));
+    Assert(result.Values.Get(0)==result.Values.Get(3));
+    Assert(result.Values.Get(1)==result.Values.Get(4));
+    Assert(result.Values.Get(2)==result.Values.Get(5));
+    const bias: List<float64> = List.New();
+    const combined = Tensor.Dense(result.Values,Three(1.0,2.0,3.0),bias,2,3,1,11,6);
+    Assert(combined.Ok);
+    Assert(Near(combined.Values.Get(0),2.575210382604441));
+    Assert(Near(combined.Values.Get(1),combined.Values.Get(0)));
+    Assert(logits.Get(0)==1.0);
+}
+@Test
+fn ExtremeStableSoftmaxAndSingleColumn() {
+    const extreme = Activation.SoftmaxRows(Two(1000000000000.0,-1000000000000.0),1,2,4);
+    Assert(extreme.Ok);
+    Assert(extreme.Values.Get(0)==1.0);
+    Assert(extreme.Values.Get(1)==0.0);
+    const single = Activation.SoftmaxRows(Two(-1000000000000.0,1000000000000.0),2,1,4);
+    Assert(single.Ok);
+    Assert(single.Values.Get(0)==1.0 && single.Values.Get(1)==1.0);
+}
+@Test
+fn StableSwiGluReferenceAndSaturation() {
+    const gates = Three(0.0,1.0,-1.0);
+    gates.Push(1000.0); gates.Push(-1000.0);
+    const vals = Three(2.0,3.0,4.0);
+    vals.Push(0.5); vals.Push(5.0);
+    const result = Activation.SwiGlu(gates,vals,1,5,15);
+    Assert(result.Ok);
+    Assert(result.Values.Get(0)==0.0);
+    Assert(Near(result.Values.Get(1),2.193175735890015));
+    Assert(Near(result.Values.Get(2),-1.0757656854799804));
+    Assert(result.Values.Get(3)==500.0);
+    Assert(result.Values.Get(4)==0.0);
+}
+@Test
+fn ActivationRefusalsNoPartialOutput() {
+    const nan = Two(Math.Sqrt(-1.0),0.0);
+    AssertEq(Activation.SoftmaxRows(nan,1,2,4).Code,"InvalidValue");
+    AssertEq(Activation.SwiGlu(nan,Two(1.0,2.0),1,2,6).Code,"InvalidValue");
+    AssertEq(Activation.SoftmaxRows(Two(1.0,2.0),1,2,3).Code,"ElementBudget");
+    AssertEq(Activation.SoftmaxRows(Two(1.0,2.0),1,3,6).Code,"InvalidExtent");
+    AssertEq(Activation.SoftmaxRows(Two(1.0,2.0),4096,4096,1048576).Code,"ElementBudget");
+    AssertEq(Activation.SwiGlu(Two(1.0,2.0),Two(1.0,2.0),1,2,5).Code,"ElementBudget");
+    const late = Activation.SwiGlu(Two(1.0,1000000000000.0),Two(1.0,2.0),1,2,6);
+    AssertEq(late.Code,"OutputValue");
+    AssertEq(late.Values.Len(),0);
+    AssertEq(late.Rows,0);
+}

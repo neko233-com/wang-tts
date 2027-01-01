@@ -1,0 +1,18 @@
+import "../src/Lib.wang" as WangTts;
+@Test
+fn ActivationPackageEntry() {
+    const inputs: List<float64> = List.New();
+    inputs.Push(1.0); inputs.Push(2.0);
+    const predicted = WangTts.SoftmaxRows(inputs,1,2,4);
+    Assert(predicted.Ok);
+    AssertEq(predicted.Rows,1);
+    AssertEq(predicted.Columns,2);
+    Assert(predicted.Values.Get(0)>0.268941420 && predicted.Values.Get(0)<0.268941423);
+    const gate: List<float64> = List.New();
+    gate.Push(0.0); gate.Push(1.0);
+    const gated = WangTts.SwiGlu(gate,predicted.Values,1,2,6);
+    Assert(gated.Ok);
+    Assert(gated.Values.Get(0)==0.0);
+    Assert(gated.Values.Get(1)>0.534446644 && gated.Values.Get(1)<0.534446647);
+    AssertEq(WangTts.SwiGlu(gate,predicted.Values,1,2,5).Code,"ElementBudget");
+}

@@ -1,0 +1,123 @@
+// Bounded caller-supplied SafeTensors weight range planning and float decoding.
+// Never opens a model file or assumes the caller-provided file identity.
+import "./SafeTensor.wang" as SafeTensor;
+
+pub class WindowPlan {
+    Ok: bool;
+    Code: string;
+    Dtype: string;
+    AbsoluteOffset: int64;
+    ByteCount: int32;
+    ElementCount: int32;
+}
+pub class DecodedWindow {
+    Ok: bool;
+    Code: string;
+    Values: List<float64>;
+}
+fn BadPlan(code: string) -> WindowPlan {
+    return new WindowPlan { Ok: false, Code: code, Dtype: "", AbsoluteOffset: 0, ByteCount: 0, ElementCount: 0 };
+}
+fn BadDecode(code: string) -> DecodedWindow {
+    return new DecodedWindow { Ok: false, Code: code, Values: List.New() };
+}
+fn FloatWidth(dtype: string) -> int32 {
+    if (dtype == "F32") { return 4; }
+    if (dtype == "F16" || dtype == "BF16") { return 2; }
+    return 0;
+}
+// Revalidate the exact header rather than trust a publicly mutable descriptor.
+pub fn Plan(prefix: bytes, logicalFileBytes: int64, tensorName: string, firstElement: int64, elementCount: int32, maxElements: int32, maxHeaderBytes: int32, maxTensors: int32) -> WindowPlan {
+    if (maxElements < 1 || maxElements > 1048576 || elementCount < 1 || elementCount > maxElements || firstElement < 0) { return BadPlan("InvalidWindowBudget"); }
+    const layout = SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);
+    if (!layout.Ok) { return BadPlan(layout.Code); }
+    var index: int32 = 0;
+    while (index < layout.Tensors.Len()) {
+        const tensor = layout.Tensors.Get(index);
+        if (tensor.Name == tensorName) {
+            const width = FloatWidth(tensor.Dtype);
+            if (width == 0) { return BadPlan("UnsupportedDtype"); }
+            const elements = (tensor.End-tensor.Begin) / (width as int64);
+            if (firstElement > elements || (elementCount as int64) > elements-firstElement) { return BadPlan("WindowOutsideTensor"); }
+            // The header and element range prove these sums/products within
+            // the caller's signed64 logical file extent, before narrowing count.
+            const start = layout.DataStart + tensor.Begin + firstElement*(width as int64);
+            const byteCount = elementCount*width;
+            return new WindowPlan { Ok: true, Code: "", Dtype: tensor.Dtype, AbsoluteOffset: start, ByteCount: byteCount, ElementCount: elementCount };
+        }
+        index += 1;
+    }
+    return BadPlan("TensorNotFound");
+}
+// Exact binary64 powers for all finite binary32/binary16/BF16 mantissas.
+// Starting from 2^-149, every operation is exact within the binary64 range.
+fn Powers() -> List<float64> {
+    var value = 1.0;
+    var index: int32 = 0;
+    while (index < 149) {
+        value /= 2.0;
+        index += 1;
+    }
+    const result: List<float64> = List.New();
+    index = 0;
+    while (index <= 269) {
+        result.Push(value);
+        value *= 2.0;
+        index += 1;
+    }
+    return result;
+}
+fn Word(data: bytes, offset: int32, width: int32) -> int64 {
+    var total: int64 = 0;
+    var factor: int64 = 1;
+    var index: int32 = 0;
+    while (index < width) {
+        total += (data[offset+index] as int64)*factor;
+        factor *= 256;
+        index += 1;
+    }
+    return total;
+}
+// Decode precisely one planned range from caller-owned bytes at its asserted
+// absolute offset. Neither actual file length nor byte provenance is verified.
+pub fn Decode(prefix: bytes, logicalFileBytes: int64, tensorName: string, firstElement: int64, elementCount: int32, maxElements: int32, maxHeaderBytes: int32, maxTensors: int32, absoluteOffset: int64, data: bytes) -> DecodedWindow {
+    const plan = Plan(prefix,logicalFileBytes,tensorName,firstElement,elementCount,maxElements,maxHeaderBytes,maxTensors);
+    if (!plan.Ok) { return BadDecode(plan.Code); }
+    if (absoluteOffset != plan.AbsoluteOffset || data.Len() != plan.ByteCount) { return BadDecode("WindowExtentMismatch"); }
+    const width = FloatWidth(plan.Dtype);
+    var fractionBase: int64 = 8388608;
+    var exponentMax: int64 = 255;
+    var bias: int64 = 127;
+    var fractionBits: int64 = 23;
+    if (plan.Dtype == "F16") {
+        fractionBase = 1024;
+        exponentMax = 31;
+        bias = 15;
+        fractionBits = 10;
+    } else if (plan.Dtype == "BF16") {
+        fractionBase = 128;
+        fractionBits = 7;
+    }
+    const signBoundary = fractionBase*(exponentMax+1);
+    const powers = Powers();
+    const values: List<float64> = List.New();
+    var index: int32 = 0;
+    while (index < elementCount) {
+        const word = Word(data,index*width,width);
+        const positive = word % signBoundary;
+        const exponent = positive / fractionBase;
+        const fraction = positive % fractionBase;
+        if (exponent == exponentMax) { return BadDecode("NonFiniteWeight"); }
+        var mantissa = fraction;
+        var power = 1-bias-fractionBits;
+        if (exponent != 0) {
+            mantissa += fractionBase;
+            power = exponent-bias-fractionBits;
+        }
+        var value = (mantissa as float64)*powers.Get((power+149) as int32);
+        if (word >= signBoundary) { value = -value; }
+        values.Push(value);
+        index += 1;
+    }
+    return new DecodedWindow { Ok: true, Code: "", Values: values };
+}

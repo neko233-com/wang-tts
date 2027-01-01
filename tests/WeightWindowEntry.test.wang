@@ -1,0 +1,40 @@
+import "../src/Lib.wang" as WangTts;
+
+fn Prefix(header: string) -> bytes {
+    const raw = header.AsBytes();
+    const prefix = Bytes.New(raw.Len()+8);
+    var remainder = raw.Len();
+    var index: int32 = 0;
+    while (index < 8) {
+        prefix[index] = remainder % 256;
+        remainder /= 256;
+        index += 1;
+    }
+    index = 0;
+    while (index < raw.Len()) {
+        prefix[index+8] = raw[index];
+        index += 1;
+    }
+    return prefix;
+}
+@Test
+fn WeightWindowPackageEntry() {
+    const prefix = Prefix(r#"{"layer":{"dtype":"F32","shape":[1,2],"data_offsets":[0,8]}}"#);
+    const extent = prefix.Len() as int64+8;
+    const plan = WangTts.PlanWeightWindow(prefix,extent,"layer",0,2,2,4096,2);
+    Assert(plan.Ok);
+    AssertEq(plan.AbsoluteOffset,prefix.Len() as int64);
+    AssertEq(plan.ByteCount,8);
+    const raw = Bytes.New(8);
+    raw[2] = 0; raw[3] = 64; // 2.0
+    raw[6] = 128; raw[7] = 191; // -1.0
+    const decoded = WangTts.DecodeWeightWindow(prefix,extent,"layer",0,2,2,4096,2,plan.AbsoluteOffset,raw);
+    Assert(decoded.Ok);
+    const inputs: List<float64> = List.New();
+    inputs.Push(3.0); inputs.Push(4.0);
+    const bias: List<float64> = List.New();
+    const linear = WangTts.Dense(inputs,decoded.Values,bias,1,2,1,5,2);
+    Assert(linear.Ok);
+    Assert(linear.Values.Get(0)==2.0);
+    AssertEq(WangTts.DecodeWeightWindow(prefix,extent,"layer",0,2,2,4096,2,plan.AbsoluteOffset+1,raw).Code,"WindowExtentMismatch");
+}

@@ -24,3 +24,9 @@
 ## 本地声学特征基础
 
 `ExtractLogMelFrame` 对已获授权、调用方明确选定的单声道 Q31 PCM 帧应用周期 Hann、radix-2 FFT，输出归一化单边频谱功率和 HTK 间隔的三角自然对数 Mel 特征。严格校验时间、形状、逻辑内存预算和空 Mel 频带；不进行模型推理、音高或情绪判断，不下载模型或真实音频。该独立约定不代表 Whisper/SenseVoice/Qwen Omni 前端兼容。详见 [声学特征契约](docs/AudioFeatures.md)。实际官方 Wang1.1.0 macOS ARM64 CWANG=0：严格检查 57 函数、3 模块、零诊断；4 个直接用例分别通过 VM/WBC/Native。另一个本地包入口样例分别通过 VM/WBC/Native 各 1/1，包入口与样例严格检查通过；未验证远程安装、吞吐量、语义质量或其他平台。
+
+## 模型权重分块与激活函数
+
+`PlanWeightWindow` 和 `DecodeWeightWindow` 重新校验 SafeTensors 头部和张量范围，按调用方提供的逻辑文件长度规划绝对偏移，将调用方提供的 F32/F16/BF16 小端字节转换为精确有限 binary64 数值。拒绝 NaN/Inf、范围或长度不匹配；不会自动读取文件、完整权重或网络。单次最多 1M 逻辑值、F32 4MiB，仅接受调用方提供的局部数据，文件身份、实际长度、哈希和字节来源必须独立验证。详见 [模型权重分块](docs/WeightWindow.md)。官方 Wang1.1.0 macOS ARM64 CWANG=0：直接源码严格检查通过，VM/WBC/Native 各4/4，包括真实三种 dtype 解码的小权重接入 Gather/Dense 和仅四字节的 1TiB 逻辑张量末值验证。另一个本地包入口样例 VM/WBC/Native 各1/1，包入口/样例严格所有权检查通过。
+
+`SoftmaxRows`、`SwiGlu` 是有界 CPU 标量参考激活函数，使用稳定的最大值偏移和分符号 sigmoid、严格校验形状、逻辑元素预算和 NaN，拒绝时无部分结果。详见 [激活函数](docs/Activation.md)。直接源码严格检查通过，VM/WBC/Native 各4/4。另一个本地包入口样例 VM/WBC/Native 各1/1，包入口/样例严格所有权检查通过。尚未实现完整注意力/语音模型、GPU、量化或真实语音推理；未验证模型音质、其他平台、吞吐量或远程安装。

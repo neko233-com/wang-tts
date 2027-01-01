@@ -3,6 +3,8 @@ import "./SafeTensor.wang" as SafeTensor;
 import "./AudioAnalysis.wang" as AudioAnalysis;
 import "./Tensor.wang" as Tensor;
 import "./AudioFeatures.wang" as AudioFeatures;
+import "./WeightWindow.wang" as WeightWindow;
+import "./Activation.wang" as Activation;
 
 pub class VoiceProfile {
     Id: string;
@@ -138,4 +140,20 @@ pub fn ExtractLogMelFrame(pcm: bytes, sampleRate: int32, startFrame: int64,
     energyFloor: float64, maxPcmBytes: int64, maxScratchElements: int32) -> AudioFeatures.LogMelFrame {
     return AudioFeatures.ExtractLogMelFrame(pcm, sampleRate, startFrame, windowFrames, fftSize,
         melBands, lowHz, highHz, energyFloor, maxPcmBytes, maxScratchElements);
+}
+
+// Bounded model weight window planning and decoding; no file access or inference.
+pub fn PlanWeightWindow(prefix: bytes, logicalFileBytes: int64, tensorName: string, firstElement: int64, elementCount: int32, maxElements: int32, maxHeaderBytes: int32, maxTensors: int32) -> WeightWindow.WindowPlan {
+    return WeightWindow.Plan(prefix,logicalFileBytes,tensorName,firstElement,elementCount,maxElements,maxHeaderBytes,maxTensors);
+}
+pub fn DecodeWeightWindow(prefix: bytes, logicalFileBytes: int64, tensorName: string, firstElement: int64, elementCount: int32, maxElements: int32, maxHeaderBytes: int32, maxTensors: int32, absoluteOffset: int64, data: bytes) -> WeightWindow.DecodedWindow {
+    return WeightWindow.Decode(prefix,logicalFileBytes,tensorName,firstElement,elementCount,maxElements,maxHeaderBytes,maxTensors,absoluteOffset,data);
+}
+
+// Bounded scalar activation reference; no complete model execution.
+pub fn SoftmaxRows(input: List<float64>, rows: int32, columns: int32, maxElements: int64) -> Tensor.TensorResult {
+    return Activation.SoftmaxRows(input,rows,columns,maxElements);
+}
+pub fn SwiGlu(gate: List<float64>, linear: List<float64>, rows: int32, columns: int32, maxElements: int64) -> Tensor.TensorResult {
+    return Activation.SwiGlu(gate,linear,rows,columns,maxElements);
 }
