@@ -42,3 +42,7 @@ Public `SoftmaxRows` and `SwiGlu` expose bounded scalar CPU row softmax and spli
 ## Greedy CTC path utilities
 
 Use `GreedyCtcRow`, `CollapseCtcPath`, `DecodeCtcGreedy` with caller-owned numerical logits or complete frame IDs, finite bounded values and explicit vocabulary/blank/time/output caps. Lowest ID wins ties; merge consecutive repeats before removing blank runs; never collapse independently across chunk boundaries. Span timestamps are caller-supplied grid ranges, not forced speech alignment or probabilities. No model, tokenizer, text, semantic or identity claims. Read docs/CtcDecode.md. Focused tests `tests/CtcDecode.test.wang` and public entry `tests/CtcDecodeEntry.test.wang` with CWANG=0 one worker Source/WBC/native; no real audio/weights.
+
+## Attention and rotary phases
+
+Public `SelfAttention`: checked single-head square Q/K/V, explicit causal key range, stable row softmax and one reused score row, exact aggregate logical/work limits and finite/refusal semantics. No full model, arbitrary mask, GQA/KV cache/cross-attention or GPU claim. `ApplyRotary`: explicit caller unit-phase cosine/sine rows, Interleaved/SplitHalf partial prefix and preserved tail; no implicit model frequencies or long-context scaling. Use docs/Attention.md and docs/Rotary.md. Tiny direct and entry tests each on stock0 Source/WBC/native; do not run old/full suites unnecessarily or download model checkpoints.

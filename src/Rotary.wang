@@ -1,0 +1,66 @@
+// Explicit phase-table rotary position operator (CPU binary64 reference).
+import "./Tensor.wang" as Tensor;
+fn Failure(code: string) -> Tensor.TensorResult {
+    return new Tensor.TensorResult { Ok: false, Code: code, Rows: 0, Columns: 0, Values: List.New() };
+}
+fn ValidValue(value: float64) -> bool {
+    if (value != value) { return false; }
+    return value >= -1000000000000.0 && value <= 1000000000000.0;
+}
+fn UnitPhase(cosine: float64, sine: float64) -> bool {
+    if (cosine != cosine || sine != sine) { return false; }
+    if (!(cosine >= -1.0 && cosine <= 1.0 && sine >= -1.0 && sine <= 1.0)) { return false; }
+    const norm = cosine*cosine+sine*sine;
+    return norm >= 0.999999 && norm <= 1.000001;
+}
+// Input [rows,features]; cos/sin [rows, rotaryFeatures/2] with caller-selected phases.
+// Rotate only the first even rotaryFeatures, preserve the tail; no phase generation.
+pub fn ApplyRotary(input: List<float64>, cosine: List<float64>, sine: List<float64>, rows: int32, features: int32, rotaryFeatures: int32, layout: string, maxElements: int64) -> Tensor.TensorResult {
+    if (rows < 1 || rows > 4096 || features < 2 || features > 4096 || rotaryFeatures < 2 || rotaryFeatures > features || rotaryFeatures % 2 != 0 || (layout != "Interleaved" && layout != "SplitHalf") || maxElements < 1 || maxElements > 1048576) { return Failure("InvalidGeometryOrBudget"); }
+    const half = rotaryFeatures/2;
+    const elements = rows as int64 * features as int64;
+    const phases = rows as int64 * half as int64;
+    if (2*elements+2*phases > maxElements) { return Failure("ElementBudget"); }
+    if (input.Len() as int64 != elements || cosine.Len() as int64 != phases || sine.Len() as int64 != phases) { return Failure("InvalidExtent"); }
+    var index: int32 = 0;
+    while (index < input.Len()) {
+        if (!ValidValue(input.Get(index))) { return Failure("InvalidValue"); }
+        index += 1;
+    }
+    index = 0;
+    while (index < cosine.Len()) {
+        if (!UnitPhase(cosine.Get(index),sine.Get(index))) { return Failure("InvalidPhase"); }
+        index += 1;
+    }
+    const output: List<float64> = List.New();
+    var row: int32 = 0;
+    while (row < rows) {
+        const base = row*features;
+        const phaseBase = row*half;
+        var column: int32 = 0;
+        while (column < features) {
+            var rotated = input.Get(base+column);
+            if (column < rotaryFeatures) {
+                var pair: int32 = column/2;
+                var first: int32 = pair*2;
+                var second: int32 = first+1;
+                if (layout == "SplitHalf") {
+                    pair = column % half;
+                    first = pair;
+                    second = pair+half;
+                }
+                const a = input.Get(base+first);
+                const b = input.Get(base+second);
+                const c = cosine.Get(phaseBase+pair);
+                const s = sine.Get(phaseBase+pair);
+                if (column == first) { rotated = a*c-b*s; }
+                else { rotated = a*s+b*c; }
+            }
+            if (!ValidValue(rotated)) { return Failure("OutputValue"); }
+            output.Push(rotated);
+            column += 1;
+        }
+        row += 1;
+    }
+    return new Tensor.TensorResult { Ok: true, Code: "", Rows: rows, Columns: features, Values: output };
+}

@@ -6,6 +6,8 @@ import "./AudioFeatures.wang" as AudioFeatures;
 import "./WeightWindow.wang" as WeightWindow;
 import "./Activation.wang" as Activation;
 import "./CtcDecode.wang" as CtcDecode;
+import "./Attention.wang" as Attention;
+import "./Rotary.wang" as Rotary;
 
 pub class VoiceProfile {
     Id: string;
@@ -173,4 +175,14 @@ pub fn DecodeCtcGreedy(logits: List<float64>, frames: int32, vocabularySize: int
     originUs: int64, frameHopUs: int64, maxLogitValues: int64, maxTokens: int32) -> CtcDecode.CtcDecodeResult {
     return CtcDecode.DecodeCtcGreedy(logits, frames, vocabularySize, blankId, originUs, frameHopUs,
         maxLogitValues, maxTokens);
+}
+
+// Bounded CPU single-head scaled-dot self-attention reference.
+pub fn SelfAttention(query: List<float64>, key: List<float64>, value: List<float64>, rows: int32, keyFeatures: int32, valueFeatures: int32, causal: bool, maxElements: int64, maxMultiplyAdds: int64) -> Tensor.TensorResult {
+    return Attention.SelfAttention(query,key,value,rows,keyFeatures,valueFeatures,causal,maxElements,maxMultiplyAdds);
+}
+
+// Explicit bounded rotary phase application; no model-specific phase generation.
+pub fn ApplyRotary(input: List<float64>, cosine: List<float64>, sine: List<float64>, rows: int32, features: int32, rotaryFeatures: int32, layout: string, maxElements: int64) -> Tensor.TensorResult {
+    return Rotary.ApplyRotary(input,cosine,sine,rows,features,rotaryFeatures,layout,maxElements);
 }

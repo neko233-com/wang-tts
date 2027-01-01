@@ -1,0 +1,62 @@
+import "../src/Rotary.wang" as Rotary;
+
+fn One(a: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); return result;
+}
+fn Two(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New(); result.Push(a); result.Push(b); return result;
+}
+fn Four(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result = Two(a,b); result.Push(c); result.Push(d); return result;
+}
+fn Near(value: float64, expected: float64) -> bool {
+    if (value != value) { return false; }
+    return value-expected<0.000000001 && expected-value<0.000000001;
+}
+@Test
+fn InterleavedTwoRowsAndUntouchedTail() {
+    const input = Four(1.0,2.0,3.0,4.0);
+    input.Push(5.0); input.Push(1.0); input.Push(2.0); input.Push(3.0); input.Push(4.0); input.Push(6.0);
+    const cos = Four(0.0,1.0,1.0,0.0);
+    const sin = Four(1.0,0.0,0.0,-1.0);
+    const result = Rotary.ApplyRotary(input,cos,sin,2,5,4,"Interleaved",28);
+    Assert(result.Ok); AssertEq(result.Rows,2); AssertEq(result.Columns,5);
+    Assert(result.Values.Get(0)==-2.0 && result.Values.Get(1)==1.0);
+    Assert(result.Values.Get(2)==3.0 && result.Values.Get(3)==4.0 && result.Values.Get(4)==5.0);
+    Assert(result.Values.Get(5)==1.0 && result.Values.Get(6)==2.0);
+    Assert(result.Values.Get(7)==4.0 && result.Values.Get(8)==-3.0 && result.Values.Get(9)==6.0);
+    Assert(input.Get(0)==1.0 && cos.Get(0)==0.0 && sin.Get(0)==1.0);
+}
+@Test
+fn SplitHalfExplicitPairing() {
+    const input = Four(1.0,2.0,3.0,4.0);
+    const cos = Two(0.0,1.0); const sin = Two(1.0,0.0);
+    const result = Rotary.ApplyRotary(input,cos,sin,1,4,4,"SplitHalf",12);
+    Assert(result.Ok);
+    Assert(result.Values.Get(0)==-3.0 && result.Values.Get(1)==2.0);
+    Assert(result.Values.Get(2)==1.0 && result.Values.Get(3)==4.0);
+}
+@Test
+fn PhaseRotationIndependentNorm() {
+    const result = Rotary.ApplyRotary(Two(3.0,4.0),One(0.6),One(0.8),1,2,2,"Interleaved",6);
+    Assert(result.Ok);
+    const a = result.Values.Get(0);
+    const b = result.Values.Get(1);
+    Assert(Near(a,-1.4)); Assert(Near(b,4.8));
+    Assert(Near(a*a+b*b,25.0));
+}
+@Test
+fn RejectPhaseGeometryAndLateOutput() {
+    const input = Two(1.0,2.0);
+    AssertEq(Rotary.ApplyRotary(input,One(1.0),One(0.0),1,2,2,"Interleaved",5).Code,"ElementBudget");
+    AssertEq(Rotary.ApplyRotary(input,One(1.0),One(0.0),1,2,1,"Interleaved",6).Code,"InvalidGeometryOrBudget");
+    AssertEq(Rotary.ApplyRotary(input,One(1.0),One(0.0),1,2,2,"Unknown",6).Code,"InvalidGeometryOrBudget");
+    AssertEq(Rotary.ApplyRotary(input,One(1.0),One(0.0),4096,4096,4096,"SplitHalf",1048576).Code,"ElementBudget");
+    AssertEq(Rotary.ApplyRotary(input,Two(1.0,0.0),One(0.0),1,2,2,"Interleaved",6).Code,"InvalidExtent");
+    AssertEq(Rotary.ApplyRotary(input,One(0.0),One(0.0),1,2,2,"Interleaved",6).Code,"InvalidPhase");
+    AssertEq(Rotary.ApplyRotary(input,One(Math.Sqrt(-1.0)),One(0.0),1,2,2,"Interleaved",6).Code,"InvalidPhase");
+    AssertEq(Rotary.ApplyRotary(Two(Math.Sqrt(-1.0),2.0),One(1.0),One(0.0),1,2,2,"Interleaved",6).Code,"InvalidValue");
+    const late = Rotary.ApplyRotary(Four(1.0,2.0,1000000000000.0,-1000000000000.0),Two(1.0,0.6),Two(0.0,0.8),2,2,2,"Interleaved",12);
+    AssertEq(late.Code,"OutputValue");
+    AssertEq(late.Values.Len(),0); AssertEq(late.Rows,0);
+}

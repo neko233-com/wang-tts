@@ -34,3 +34,9 @@
 ## CTC 贪心 token 序列解码
 
 包入口 `GreedyCtcRow`、`CollapseCtcPath`、`DecodeCtcGreedy` 接受调用方提供的数值 logits 或有界 token 路径，确定性最低 ID 并列选择、先合并相邻重复再去 blank，并记录明确的帧网格起止时间。非法形状、token 预算、NaN/无穷值或越界数值拒绝，不返回部分结果。不代表已实现 ASR、tokenizer、真正语音时间对齐、置信度、身份或语义理解。详见 [CTC 契约](docs/CtcDecode.md)。实际官方 Wang1.1.0 macOS ARM64 CWANG=0：严格检查 14 函数、2 模块、零诊断；4 个直接合成用例分别通过 VM/WBC/Native。另一个本地公共入口样例分别通过 VM/WBC/Native 各 1/1，包入口与样例严格所有权检查通过；未验证远程安装、真实模型或其他平台。
+
+## 因果注意力和旋转位置编码
+
+`SelfAttention` 是有界单头方阵 Q/K/V 缩放点积参考算子，支持因果键范围和稳定逐行 Softmax，复用单行 score 缓冲；严格限制逻辑元素预算、乘加工作量、形状及有界有限数值，拒绝无部分输出。不代表完整多头/GQA、KV 缓存、任意掩码、交叉注意力、GPU 或模型兼容。详见 [注意力契约](docs/Attention.md)。`ApplyRotary` 使用调用方给定的近单位余弦/正弦相位，支持 Interleaved 和 SplitHalf 配对及偶数前缀旋转，保留尾部；不自动创建模型相关位置索引、频率或长上下文缩放策略。详见 [RoPE 契约](docs/Rotary.md)。
+
+官方 Wang1.1.0 macOS ARM64 CWANG=0 两个直接模块严格检查通过，各有4个合成用例分别通过 VM/WBC/Native；另有两个本地公共入口样例分别 VM/WBC/Native 各1/1，包入口和样例严格所有权检查通过。未重复直接测试，未下载模型权重，未验证真实语音推理、远程安装或其他平台。

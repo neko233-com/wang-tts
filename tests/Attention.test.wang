@@ -1,0 +1,77 @@
+import "../src/Attention.wang" as Attention;
+
+fn Two(a: float64,b: float64) -> List<float64> {
+    const result: List<float64> = List.New();
+    result.Push(a); result.Push(b);
+    return result;
+}
+fn Four(a: float64,b: float64,c: float64,d: float64) -> List<float64> {
+    const result: List<float64> = List.New();
+    result.Push(a); result.Push(b); result.Push(c); result.Push(d);
+    return result;
+}
+fn Near(actual: float64, expected: float64) -> bool {
+    if (actual != actual) { return false; }
+    return actual-expected < 0.000000001 && expected-actual < 0.000000001;
+}
+@Test
+fn CausalAndFullAttentionOracle() {
+    const query = Four(1.0,0.0,0.0,1.0);
+    const key = Four(1.0,0.0,0.0,1.0);
+    const value = Four(2.0,4.0,6.0,8.0);
+    const causal = Attention.SelfAttention(query,key,value,2,2,2,true,18,12);
+    Assert(causal.Ok);
+    AssertEq(causal.Rows,2);
+    AssertEq(causal.Columns,2);
+    Assert(causal.Values.Get(0)==2.0);
+    Assert(causal.Values.Get(1)==4.0);
+    Assert(Near(causal.Values.Get(2),4.6790461973066275));
+    Assert(Near(causal.Values.Get(3),6.6790461973066275));
+    const full = Attention.SelfAttention(query,key,value,2,2,2,false,18,16);
+    Assert(full.Ok);
+    Assert(Near(full.Values.Get(0),3.3209538026933725));
+    Assert(Near(full.Values.Get(1),5.3209538026933725));
+    Assert(Near(full.Values.Get(2),causal.Values.Get(2)));
+    Assert(Near(full.Values.Get(3),causal.Values.Get(3)));
+    Assert(query.Get(0)==1.0 && key.Get(3)==1.0 && value.Get(2)==6.0);
+}
+@Test
+fn CausalDoesNotComputeMaskedLargeScore() {
+    const query = Two(1000000000000.0,0.0);
+    const key = Two(0.0,1000000000000.0);
+    const value = Two(1.0,3.0);
+    const causal = Attention.SelfAttention(query,key,value,2,1,1,true,10,6);
+    Assert(causal.Ok);
+    Assert(causal.Values.Get(0)==1.0);
+    Assert(causal.Values.Get(1)==2.0);
+    const full = Attention.SelfAttention(query,key,value,2,1,1,false,10,8);
+    AssertEq(full.Code,"ScoreValue");
+    AssertEq(full.Values.Len(),0);
+}
+@Test
+fn AttentionLogicalWorkGeometryRefusals() {
+    const q = Four(1.0,0.0,0.0,1.0);
+    const v = Four(2.0,4.0,6.0,8.0);
+    AssertEq(Attention.SelfAttention(q,q,v,2,2,2,true,17,12).Code,"ElementBudget");
+    AssertEq(Attention.SelfAttention(q,q,v,2,2,2,true,18,11).Code,"WorkBudget");
+    AssertEq(Attention.SelfAttention(q,q,v,2,2,2,false,18,15).Code,"WorkBudget");
+    AssertEq(Attention.SelfAttention(q,q,v,2,1,2,true,18,12).Code,"InvalidExtent");
+    AssertEq(Attention.SelfAttention(q,q,v,4096,4096,4096,true,1048576,16777216).Code,"ElementBudget");
+    AssertEq(Attention.SelfAttention(q,q,v,0,2,2,true,18,12).Code,"InvalidGeometryOrBudget");
+}
+@Test
+fn AttemptLateScoreAndNaNRefuseNoOutput() {
+    const query = Two(0.0,1000000000000.0);
+    const key = Two(1000000000000.0,0.0);
+    const value = Two(1.0,3.0);
+    const late = Attention.SelfAttention(query,key,value,2,1,1,true,10,6);
+    AssertEq(late.Code,"ScoreValue");
+    AssertEq(late.Values.Len(),0);
+    AssertEq(late.Rows,0);
+    const nan = Two(0.0,Math.Sqrt(-1.0));
+    AssertEq(Attention.SelfAttention(nan,key,value,2,1,1,true,10,6).Code,"InvalidValue");
+    const one: List<float64> = List.New(); one.Push(5.0);
+    const single = Attention.SelfAttention(one,one,one,1,1,1,true,5,2);
+    Assert(single.Ok);
+    Assert(single.Values.Get(0)==5.0);
+}

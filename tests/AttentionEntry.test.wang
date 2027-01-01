@@ -1,0 +1,16 @@
+import "../src/Lib.wang" as WangTts;
+@Test
+fn AttentionPackageEntry() {
+    const q: List<float64> = List.New();
+    q.Push(1.0); q.Push(0.0);
+    q.Push(0.0); q.Push(1.0);
+    const v: List<float64> = List.New();
+    v.Push(2.0); v.Push(6.0);
+    const output = WangTts.SelfAttention(q,q,v,2,2,1,true,14,9);
+    Assert(output.Ok);
+    AssertEq(output.Rows,2);
+    AssertEq(output.Columns,1);
+    Assert(output.Values.Get(0)==2.0);
+    Assert(output.Values.Get(1)>4.679046196 && output.Values.Get(1)<4.679046199);
+    AssertEq(WangTts.SelfAttention(q,q,v,2,2,1,true,14,8).Code,"WorkBudget");
+}

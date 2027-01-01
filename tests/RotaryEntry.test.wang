@@ -1,0 +1,20 @@
+import "../src/Lib.wang" as WangTts;
+@Test
+fn RotaryPackageEntry() {
+    const input: List<float64> = List.New();
+    input.Push(1.0); input.Push(2.0); input.Push(3.0); input.Push(4.0); input.Push(5.0);
+    const cos: List<float64> = List.New(); cos.Push(0.0); cos.Push(1.0);
+    const sin: List<float64> = List.New(); sin.Push(1.0); sin.Push(0.0);
+    const rotated = WangTts.ApplyRotary(input,cos,sin,1,5,4,"SplitHalf",14);
+    Assert(rotated.Ok);
+    Assert(rotated.Values.Get(0)==-3.0);
+    Assert(rotated.Values.Get(2)==1.0);
+    Assert(rotated.Values.Get(4)==5.0);
+    const weights: List<float64> = List.New();
+    weights.Push(1.0); weights.Push(0.0); weights.Push(1.0); weights.Push(0.0); weights.Push(0.0);
+    const bias: List<float64> = List.New();
+    const dense = WangTts.Dense(rotated.Values,weights,bias,1,5,1,11,5);
+    Assert(dense.Ok);
+    Assert(dense.Values.Get(0)==-2.0);
+    AssertEq(WangTts.ApplyRotary(input,cos,sin,1,5,4,"SplitHalf",13).Code,"ElementBudget");
+}
