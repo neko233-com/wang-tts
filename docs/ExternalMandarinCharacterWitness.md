@@ -28,3 +28,7 @@ An independent CAM++ synthetic-voice cosine proxy (pinned converted model SHA-25
 VoiceDesign load 2.316 s and peak process RSS 11,712,316 KiB; Base load 1.521 s and peak process RSS 5,825,300 KiB; sampled cap 12,582,912 KiB (not kernel-enforced isolation). Owned logical high-water 6,239,204,368 bytes, cleanup true. Base line generation took 6.11× and 6.70× waveform duration on this CPU configuration, excluding load and conditioning. Fresh memory/disk admission and exact per-file digests preceded model use; the selected Python socket audit is not an OS egress sandbox.
 
 The scope remains original fictional Mandarin character creation, one prepared conditioning reused for two intelligible short lines, and a measured relative synthetic-voice proxy. VoiceDesign prompt adherence and emotion are not measured. Real controlled acting remains a separate test with a model that explicitly supports instructions; Japanese, long-dialogue identity consistency, multilingual quality distributions, GPU latency and pure Wang execution remain open.
+
+## Separate requested-expression contrast
+
+See [external Mandarin fictional expression contrast](ExternalMandarinExpressionWitness.md): same original profile and spoken text, relief/anger instructions produced distinct waveforms; selected relief CER 0/11, anger CER 3/11 exceeds one-edit gate. Execution succeeded, the two-line quality gate failed, and optional emotion inference was not executed. This does not change the successful voice-conditioning evidence above or establish human acting quality.
