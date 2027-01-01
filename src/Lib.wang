@@ -18,6 +18,7 @@ import "./MultimodalRotaryPhase.wang" as MultimodalRotaryPhase;
 import "./QwenTtsWeightPlan.wang" as QwenTtsWeightPlan;
 import "./TiledDense.wang" as TiledDense;
 import "./ProjectionStream.wang" as ProjectionStream;
+import "./VerifiedProjectionFile.wang" as VerifiedProjectionFile;
 
 pub class VoiceProfile {
     Id: string;
@@ -254,4 +255,9 @@ pub fn AssembleDenseTiles(tiles: List<TiledDense.DenseTileResult>, rows: int32, 
 // Begin a caller-owned ordered projection stream over explicit raw windows.
 pub fn BeginProjection(prefix: bytes, logicalFileBytes: int64, tensorName: string, input: List<float64>, rows: int32, inputFeatures: int32, totalColumns: int64, maxHeaderBytes: int32, maxTensors: int32, maxElements: int64, maxTotalWork: int64, maxTileWork: int64) -> ProjectionStream.ProjectionSession {
     return ProjectionStream.BeginProjection(prefix,logicalFileBytes,tensorName,input,rows,inputFeatures,totalColumns,maxHeaderBytes,maxTensors,maxElements,maxTotalWork,maxTileWork);
+}
+
+// Read and verify exact bounded selected ranges from one explicit held local file.
+pub fn ProjectVerifiedFile(path: string, expectedFileBytes: int64, expectedPrefixSha256: string, tensorName: string, input: List<float64>, rows: int32, inputFeatures: int32, totalColumns: int64, expectedWindowSha256: List<string>, maxHeaderBytes: int32, maxTensors: int32, maxWindowBytes: int64, maxElements: int64, maxTotalWork: int64, maxTileWork: int64) -> TiledDense.DenseTileResult {
+    return VerifiedProjectionFile.ProjectVerifiedFile(path,expectedFileBytes,expectedPrefixSha256,tensorName,input,rows,inputFeatures,totalColumns,expectedWindowSha256,maxHeaderBytes,maxTensors,maxWindowBytes,maxElements,maxTotalWork,maxTileWork);
 }

@@ -1,0 +1,126 @@
+// Checked held file projection over explicit caller paths and trusted per-range
+// digests. Never downloads or verifies a complete model artifact.
+import "./SafeTensor.wang" as SafeTensor;
+import "./TiledDense.wang" as Tiled;
+import "./ProjectionStream.wang" as Stream;
+
+fn Failure(code: string) -> Tiled.DenseTileResult {
+    return new Tiled.DenseTileResult { Ok:false, Code:code, Rows:0, TotalColumns:0, FirstColumn:0, Columns:0, Values:List.New() };
+}
+fn ValidDigest(value: string) -> bool {
+    if (value.Len()!=64) { return false; }
+    const data=value.AsBytes();
+    if (data.Len()!=64) { return false; }
+    for i in 0..64 {
+        const c=data[i];
+        if (!((c>=48 && c<=57) || (c>=97 && c<=102))) { return false; }
+    }
+    return true;
+}
+fn RawDigest(data: bytes) -> string {
+    const digits="0123456789abcdef".AsBytes();
+    const hex=Bytes.New(data.Len()*2);
+    for i in 0..data.Len() { hex[i*2]=digits[data[i]/16]; hex[i*2+1]=digits[data[i]%16]; }
+    return Crypto.Sha256Hex(hex.AsString());
+}
+fn FloatWidth(dtype: string) -> int64 {
+    if (dtype=="F32") { return 4; }
+    if (dtype=="F16" || dtype=="BF16") { return 2; }
+    return 0;
+}
+// Called only after opening one held regular file. Every path returns a
+// numerical result; its owner closes the handle before returning externally.
+fn RunHeld(handle: int64,expectedFileBytes: int64,expectedPrefixSha256: string,tensorName: string,
+    input: List<float64>,rows: int32,inputFeatures: int32,totalColumns: int64,expectedWindowSha256: List<string>,
+    maxHeaderBytes: int32,maxTensors: int32,maxWindowBytes: int64,maxElements: int64,maxTotalWork: int64,maxTileWork: int64) -> Tiled.DenseTileResult {
+    const observed=Sys.FsByteReaderSize(handle);
+    if (!Result.IsOk(observed) || Result.UnwrapOr(observed,-1 as int64)!=expectedFileBytes) { return Failure("FileSizeMismatch"); }
+    const lengthRead=Sys.FsReadByteReaderRange(handle,0 as int64,8 as int64);
+    if (!Result.IsOk(lengthRead)) { return Failure("PrefixLengthReadFailed"); }
+    const lengthBytes=Result.UnwrapOr(lengthRead,b"");
+    if (lengthBytes.Len()!=8) { return Failure("PrefixLengthReadFailed"); }
+    var length: int64=0; var factor: int64=1;
+    for i in 0..4 { length+=lengthBytes[i] as int64*factor; factor*=256; }
+    for i in 4..8 { if (lengthBytes[i]!=0) { return Failure("HeaderLength"); } }
+    if (length<2 || length>maxHeaderBytes as int64 || length+8>expectedFileBytes) { return Failure("HeaderLength"); }
+    const headerRead=Sys.FsReadByteReaderRange(handle,8 as int64,length);
+    if (!Result.IsOk(headerRead)) { return Failure("HeaderReadFailed"); }
+    const header=Result.UnwrapOr(headerRead,b"");
+    if (header.Len() as int64!=length) { return Failure("HeaderReadFailed"); }
+    const prefix=Bytes.New((length+8) as int32);
+    for i in 0..8 { prefix[i]=lengthBytes[i]; }
+    for i in 0..header.Len() { prefix[i+8]=header[i]; }
+    if (RawDigest(prefix)!=expectedPrefixSha256) { return Failure("PrefixIdentityMismatch"); }
+    const layout=SafeTensor.Inspect(prefix,expectedFileBytes,maxHeaderBytes,maxTensors);
+    if (!layout.Ok) { return Failure("Header:"+layout.Code); }
+    var start: int64=-1; var rowBytes: int64=0;
+    for i in 0..layout.Tensors.Len() {
+        const descriptor=layout.Tensors.Get(i);
+        if (descriptor.Name==tensorName) {
+            if (descriptor.Shape.Len()!=2 || descriptor.Shape.Get(0)!=totalColumns || descriptor.Shape.Get(1)!=inputFeatures as int64) { return Failure("TensorShape"); }
+            const width=FloatWidth(descriptor.Dtype);
+            if (width==0) { return Failure("UnsupportedDtype"); }
+            rowBytes=inputFeatures as int64*width;
+            start=layout.DataStart+descriptor.Begin;
+        }
+    }
+    if (start<0) { return Failure("TensorNotFound"); }
+    const session=Stream.BeginProjection(prefix,expectedFileBytes,tensorName,input,rows,inputFeatures,totalColumns,maxHeaderBytes,maxTensors,maxElements,maxTotalWork,maxTileWork);
+    if (!session.Ok) { return Failure(session.Code); }
+    const inputElements=rows as int64*inputFeatures as int64;
+    const outputElements=rows as int64*totalColumns;
+    const room=maxElements-inputElements-outputElements;
+    // Deterministic largest viable row tile under all active limits.
+    var tileRows=maxWindowBytes/rowBytes;
+    const logicalRows=room/(inputFeatures as int64+rows as int64);
+    const termRows=maxTileWork/inputElements;
+    const decoderRows=1048576/inputFeatures as int64;
+    if (tileRows>logicalRows) { tileRows=logicalRows; }
+    if (tileRows>termRows) { tileRows=termRows; }
+    if (tileRows>decoderRows) { tileRows=decoderRows; }
+    if (tileRows>totalColumns) { tileRows=totalColumns; }
+    if (tileRows<1) { return Failure("WindowTooSmall"); }
+    const windows=(totalColumns+tileRows-1)/tileRows;
+    if (windows>65536 || expectedWindowSha256.Len() as int64!=windows) { return Failure("WindowDigestCount"); }
+    for i in 0..expectedWindowSha256.Len() {
+        if (!ValidDigest(expectedWindowSha256.Get(i))) { return Failure("InvalidWindowDigest"); }
+    }
+    const noBias: List<float64> = List.New();
+    for i in 0..expectedWindowSha256.Len() {
+        const first=i as int64*tileRows;
+        var count=tileRows;
+        if (count>totalColumns-first) { count=totalColumns-first; }
+        const bytes=count*rowBytes;
+        const offset=start+first*rowBytes;
+        const rawRead=Sys.FsReadByteReaderRange(handle,offset,bytes);
+        if (!Result.IsOk(rawRead)) { return Failure("WindowReadFailed:"+ToString(i)); }
+        const raw=Result.UnwrapOr(rawRead,b"");
+        if (raw.Len() as int64!=bytes) { return Failure("WindowReadFailed:"+ToString(i)); }
+        if (RawDigest(raw)!=expectedWindowSha256.Get(i)) { return Failure("WindowIdentityMismatch:"+ToString(i)); }
+        const error=session.AppendWindow(offset,raw,noBias,count as int32);
+        if (error!="") { return Failure("Projection:"+error); }
+    }
+    const finalSize=Sys.FsByteReaderSize(handle);
+    if (!Result.IsOk(finalSize) || Result.UnwrapOr(finalSize,-1 as int64)!=expectedFileBytes) { return Failure("FileSizeMismatch"); }
+    return session.Finish();
+}
+// No-bias projection. The caller independently verifies header/window digest
+// expectations for the intended stable local file. These selected-range
+// digests do NOT prove complete file/model identity, licensing or provenance.
+pub fn ProjectVerifiedFile(path: string,expectedFileBytes: int64,expectedPrefixSha256: string,tensorName: string,input: List<float64>,
+    rows: int32,inputFeatures: int32,totalColumns: int64,expectedWindowSha256: List<string>,maxHeaderBytes: int32,maxTensors: int32,
+    maxWindowBytes: int64,maxElements: int64,maxTotalWork: int64,maxTileWork: int64) -> Tiled.DenseTileResult {
+    if (expectedFileBytes<10 || !ValidDigest(expectedPrefixSha256) || tensorName.Len()<1 || tensorName.Len()>4096 ||
+        maxHeaderBytes<2 || maxHeaderBytes>1048576 || maxTensors<1 || maxTensors>4096 ||
+        maxWindowBytes<1 || maxWindowBytes>1048576 || expectedWindowSha256.Len()<1 || expectedWindowSha256.Len()>65536) { return Failure("InvalidFileExpectation"); }
+    const opened=Sys.FsOpenByteReader(path);
+    if (!Result.IsOk(opened)) { return Failure("FileOpenFailed"); }
+    const handle=Result.UnwrapOr(opened,0 as int64);
+    const result=RunHeld(handle,expectedFileBytes,expectedPrefixSha256,tensorName,input,rows,inputFeatures,totalColumns,
+        expectedWindowSha256,maxHeaderBytes,maxTensors,maxWindowBytes,maxElements,maxTotalWork,maxTileWork);
+    // Always close after successful open, including every ordinary refusal.
+    // A close failure discards even otherwise successful numerical output.
+    const closed=Sys.FsCloseByteReader(handle);
+    if (!Result.IsOk(closed) || !Result.UnwrapOr(closed,false)) { return Failure("FileCloseFailed"); }
+    return result;
+}

@@ -1,0 +1,45 @@
+import "../src/VerifiedProjectionFile.wang" as File;
+
+fn Pair() -> List<float64> {
+    const input: List<float64> = List.New(); input.Push(2.0); input.Push(-1.0); return input;
+}
+fn Digests(first: string,second: string) -> List<string> {
+    const result: List<string> = List.New(); result.Push(first); result.Push(second); return result;
+}
+fn CorrectDigests() -> List<string> {
+    return Digests("6551bd17ab5f5b660e1f7c8c7f8b92591517b72ed3007b7cc3dc07fe8750b4dc",
+        "e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c");
+}
+fn PrefixDigest() -> string { return "0163cb000fd94f523ab674740e3a133bf92e6b9699c6fb560a2480dbe7621f18"; }
+fn FixturePath() -> string { return "tests/fixtures/VerifiedProjection.bin"; }
+@Test
+fn ActualHeldFileTwoWindows() {
+    const result=File.ProjectVerifiedFile(FixturePath(),78,PrefixDigest(),"w",Pair(),1,2,3,CorrectDigests(),4096,1,8,11,6,4);
+    Assert(result.Ok); AssertEq(result.Values.Len(),3); AssertEq(result.Values.Get(0),0.0);
+    AssertEq(result.Values.Get(1),4.0); AssertEq(result.Values.Get(2),-1.0);
+}
+@Test
+fn WrongSizePrefixAndRangeNeverReturnPartialOutput() {
+    const wrong="0000000000000000000000000000000000000000000000000000000000000000";
+    const a=File.ProjectVerifiedFile(FixturePath(),77,PrefixDigest(),"w",Pair(),1,2,3,CorrectDigests(),4096,1,8,11,6,4);
+    Assert(!a.Ok); AssertEq(a.Code,"FileSizeMismatch"); AssertEq(a.Values.Len(),0);
+    const b=File.ProjectVerifiedFile(FixturePath(),78,wrong,"w",Pair(),1,2,3,CorrectDigests(),4096,1,8,11,6,4);
+    Assert(!b.Ok); AssertEq(b.Code,"PrefixIdentityMismatch"); AssertEq(b.Values.Len(),0);
+    const bad=CorrectDigests(); bad.Set(1,wrong);
+    const c=File.ProjectVerifiedFile(FixturePath(),78,PrefixDigest(),"w",Pair(),1,2,3,bad,4096,1,8,11,6,4);
+    Assert(!c.Ok); AssertEq(c.Code,"WindowIdentityMismatch:1"); AssertEq(c.Values.Len(),0);
+    const good=File.ProjectVerifiedFile(FixturePath(),78,PrefixDigest(),"w",Pair(),1,2,3,CorrectDigests(),4096,1,8,11,6,4);
+    Assert(good.Ok); AssertEq(good.Values.Get(2),-1.0);
+}
+@Test
+fn PreflightShapeDigestAndWindowCaps() {
+    const short: List<string> = List.New(); short.Push(CorrectDigests().Get(0));
+    const a=File.ProjectVerifiedFile(FixturePath(),78,PrefixDigest(),"w",Pair(),1,2,3,short,4096,1,8,11,6,4);
+    Assert(!a.Ok); AssertEq(a.Code,"WindowDigestCount");
+    const b=File.ProjectVerifiedFile(FixturePath(),78,PrefixDigest(),"w",Pair(),1,2,2,CorrectDigests(),4096,1,8,11,6,4);
+    Assert(!b.Ok); AssertEq(b.Code,"TensorShape");
+    const c=File.ProjectVerifiedFile(FixturePath(),78,PrefixDigest(),"w",Pair(),1,2,3,CorrectDigests(),4096,1,3,11,6,4);
+    Assert(!c.Ok); AssertEq(c.Code,"WindowTooSmall");
+    const d=File.ProjectVerifiedFile("tests/fixtures/VerifiedProjection.absent",78,PrefixDigest(),"w",Pair(),1,2,3,CorrectDigests(),4096,1,8,11,6,4);
+    Assert(!d.Ok); AssertEq(d.Code,"FileOpenFailed");
+}

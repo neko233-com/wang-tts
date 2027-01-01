@@ -1,0 +1,15 @@
+import "../src/Lib.wang" as WangTts;
+@Test
+fn VerifiedFilePackageEntry() {
+    const input: List<float64> = List.New(); input.Push(-2.0); input.Push(3.0);
+    const hashes: List<string> = List.New();
+    hashes.Push("54114f538801f6678fbd079c23daf4084457385ab206deba2abd70d219cde832");
+    hashes.Push("c9a41c78ed4170c1826be3b5da55e87f4ba32107a5595dd34baeb0cba2570eb1");
+    hashes.Push("e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c");
+    const prefix="0163cb000fd94f523ab674740e3a133bf92e6b9699c6fb560a2480dbe7621f18";
+    const result=WangTts.ProjectVerifiedFile("tests/fixtures/VerifiedProjection.bin",78,prefix,"w",input,1,2,3,hashes,4096,1,4,8,6,2);
+    Assert(result.Ok); AssertEq(result.Values.Len(),3); AssertEq(result.Values.Get(0),4.0);
+    AssertEq(result.Values.Get(1),-4.0); AssertEq(result.Values.Get(2),3.0);
+    const low=WangTts.ProjectVerifiedFile("tests/fixtures/VerifiedProjection.bin",78,prefix,"w",input,1,2,3,hashes,4096,1,4,7,6,2);
+    Assert(!low.Ok); AssertEq(low.Code,"ElementBudget"); AssertEq(low.Values.Len(),0);
+}
