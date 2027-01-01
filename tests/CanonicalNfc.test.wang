@@ -1,0 +1,62 @@
+import "../src/CanonicalNfc.wang" as Nfc;
+import Utf8;
+
+fn CodePoint(point: int32) -> string { return Utf8.encode(point).AsString(); }
+fn SmallTable() -> Nfc.CanonicalNfcTable {
+    const classes: Map<int32,int32> = Map.New();
+    classes.Set(768,230); classes.Set(769,230); classes.Set(773,230); classes.Set(778,230); classes.Set(789,232);
+    const decompositions: Map<int32,string> = Map.New();
+    decompositions.Set(197,"A"+CodePoint(778));
+    decompositions.Set(193,"A"+CodePoint(769));
+    decompositions.Set(224,"a"+CodePoint(768));
+    decompositions.Set(8491,CodePoint(197));
+    const compositions: Map<int64,int32> = Map.New();
+    compositions.Set(Nfc.CanonicalCompositionKey(65,778),197);
+    compositions.Set(Nfc.CanonicalCompositionKey(65,769),193);
+    compositions.Set(Nfc.CanonicalCompositionKey(97,768),224);
+    return new Nfc.CanonicalNfcTable { Profile:"UnicodeCanonicalTable1", CombiningClasses:classes, Decompositions:decompositions, Compositions:compositions };
+}
+@Test
+fn CanonicalRecursionAndReorder() {
+    const table=SmallTable();
+    const a=Nfc.NormalizeCanonicalWithTable(table,CodePoint(8491)+"a"+CodePoint(789)+CodePoint(768),64,32,128);
+    Assert(a.Ok);
+    AssertEq(CodePoint(197)+CodePoint(224)+CodePoint(789),a.Text);
+    AssertEq(3,a.Scalars);
+    const b=Nfc.NormalizeCanonicalWithTable(table,a.Text,64,32,128);
+    Assert(b.Ok); AssertEq(a.Text,b.Text);
+}
+@Test
+fn CanonicalBlockingAndHangul() {
+    const table=SmallTable();
+    const blocked="A"+CodePoint(773)+CodePoint(778);
+    const a=Nfc.NormalizeCanonicalWithTable(table,blocked,64,32,128);
+    Assert(a.Ok); AssertEq(blocked,a.Text);
+    const jamo=CodePoint(4352)+CodePoint(4449)+CodePoint(4520);
+    const b=Nfc.NormalizeCanonicalWithTable(table,jamo,64,32,128);
+    Assert(b.Ok); AssertEq(CodePoint(44033),b.Text);
+    const c=Nfc.NormalizeCanonicalWithTable(table,b.Text,64,32,128);
+    Assert(c.Ok); AssertEq(b.Text,c.Text);
+}
+@Test
+fn CanonicalRefusals() {
+    const table=SmallTable();
+    const limited=Nfc.NormalizeCanonicalWithTable(table,CodePoint(8491),64,1,128);
+    Assert(!limited.Ok); AssertEq("ScalarBudget",limited.Code); AssertEq("",limited.Text);
+    const work=Nfc.NormalizeCanonicalWithTable(table,"A",64,32,1);
+    Assert(!work.Ok); AssertEq("WorkBudget",work.Code);
+    const budget=Nfc.NormalizeCanonicalWithTable(table,"ABC",2,32,128);
+    Assert(!budget.Ok);
+    const invalidClasses: Map<int32,int32> = Map.New(); invalidClasses.Set(778,300);
+    const emptyD: Map<int32,string> = Map.New();
+    const emptyC: Map<int64,int32> = Map.New();
+    const invalid=new Nfc.CanonicalNfcTable { Profile:"UnicodeCanonicalTable1", CombiningClasses:invalidClasses, Decompositions:emptyD, Compositions:emptyC };
+    const bad=Nfc.NormalizeCanonicalWithTable(invalid,CodePoint(778),64,32,128);
+    Assert(!bad.Ok); AssertEq("InvalidCombiningClass",bad.Code);
+    const cycleClasses: Map<int32,int32> = Map.New();
+    const cycleD: Map<int32,string> = Map.New(); cycleD.Set(65,"A");
+    const cycleC: Map<int64,int32> = Map.New();
+    const cycle=new Nfc.CanonicalNfcTable { Profile:"UnicodeCanonicalTable1", CombiningClasses:cycleClasses, Decompositions:cycleD, Compositions:cycleC };
+    const exhausted=Nfc.NormalizeCanonicalWithTable(cycle,"A",64,32,16);
+    Assert(!exhausted.Ok); AssertEq("WorkBudget",exhausted.Code); AssertEq("",exhausted.Text);
+}

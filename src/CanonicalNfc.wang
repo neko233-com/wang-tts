@@ -1,0 +1,158 @@
+// Canonical normalization with explicit caller-owned Unicode canonical tables.
+// The caller must provide a complete, versioned table for general NFC claims.
+import Utf8;
+
+pub class CanonicalNfcTable {
+    Profile: string;
+    CombiningClasses: Map<int32,int32>;
+    Decompositions: Map<int32,string>;
+    Compositions: Map<int64,int32>;
+}
+pub class CanonicalNfcResult {
+    Ok: bool;
+    Code: string;
+    Text: string;
+    Scalars: int32;
+    Work: int64;
+}
+fn NfcFailure(code: string) -> CanonicalNfcResult {
+    return new CanonicalNfcResult { Ok:false, Code:code, Text:"", Scalars:0, Work:0 };
+}
+fn ValidScalar(point: int32) -> bool {
+    return point>=0 && point<=1114111 && !(point>=55296 && point<=57343);
+}
+pub fn CanonicalCompositionKey(first: int32,second: int32) -> int64 {
+    if (!ValidScalar(first) || !ValidScalar(second)) { return -1; }
+    return (first as int64)*1114112+(second as int64);
+}
+fn CombiningClass(table: CanonicalNfcTable,point: int32) -> int32 {
+    if (!ValidScalar(point)) { return -1; }
+    if (!table.CombiningClasses.Has(point)) { return 0; }
+    const value=table.CombiningClasses.Get(point);
+    if (value<1 || value>255) { return -1; }
+    return value;
+}
+// UAX #15 algorithmic Hangul composition, independent of caller tables.
+fn HangulComposition(first: int32,second: int32) -> int32 {
+    if (first>=4352 && first<4371 && second>=4449 && second<4470) {
+        return 44032+((first-4352)*21+(second-4449))*28;
+    }
+    if (first>=44032 && first<55204 && (first-44032)%28==0 && second>4519 && second<4547) {
+        return first+second-4519;
+    }
+    return -1;
+}
+fn TableComposition(table: CanonicalNfcTable,first: int32,second: int32) -> int32 {
+    const hangul=HangulComposition(first,second);
+    if (hangul>=0) { return hangul; }
+    const key=CanonicalCompositionKey(first,second);
+    if (key<0) { return -2; }
+    if (!table.Compositions.Has(key)) { return -1; }
+    const composed=table.Compositions.Get(key);
+    if (!ValidScalar(composed) || CombiningClass(table,composed)!=0 || !table.Decompositions.Has(composed)) { return -2; }
+    const raw=table.Decompositions.Get(composed);
+    if (raw.Len()<2 || raw.Len()>8) { return -2; }
+    const decompositionBytes=raw.AsBytes();
+    if (!Utf8.valid(decompositionBytes)) { return -2; }
+    const a=Utf8.read(decompositionBytes,0);
+    if (a.size<1 || a.point!=first || a.size>=decompositionBytes.Len()) { return -2; }
+    const b=Utf8.read(decompositionBytes,a.size);
+    if (b.size<1 || b.point!=second || a.size+b.size!=decompositionBytes.Len()) { return -2; }
+    return composed;
+}
+// A successful result means the supplied records and metered algorithm were
+// admitted; it does not attest that the caller's Unicode table is complete.
+pub fn NormalizeCanonicalWithTable(table: CanonicalNfcTable,input: string,maxInputBytes: int32,maxScalars: int32,maxWork: int64) -> CanonicalNfcResult {
+    if (table.Profile!="UnicodeCanonicalTable1" || table.CombiningClasses.Len()>8192 ||
+        table.Decompositions.Len()>8192 || table.Compositions.Len()>8192) { return NfcFailure("InvalidTable"); }
+    if (maxInputBytes<0 || maxInputBytes>65536 || maxScalars<0 || maxScalars>16384 ||
+        maxWork<0 || maxWork>4194304 || input.Len()>maxInputBytes) { return NfcFailure("InvalidBudget"); }
+    const data=input.AsBytes();
+    if (data.Len()>maxInputBytes || !Utf8.valid(data)) { return NfcFailure("InvalidInput"); }
+    const stack: List<int32> = List.New();
+    for k in 0..64 { stack.Push(0); }
+    const ordered: List<int32> = List.New();
+    const classes: List<int32> = List.New();
+    var offset=0; var work: int64=0;
+    while (offset<data.Len()) {
+        const initial=Utf8.read(data,offset);
+        if (initial.size<1 || !ValidScalar(initial.point)) { return NfcFailure("InvalidInput"); }
+        offset+=initial.size;
+        stack.Set(0,initial.point);
+        var depth=1;
+        while (depth>0) {
+            if (work>=maxWork) { return NfcFailure("WorkBudget"); }
+            work+=1; depth-=1;
+            const point=stack.Get(depth);
+            // SIndex, LIndex, VIndex, TIndex from UAX #15.
+            if (point>=44032 && point<55204) {
+                const index=point-44032; const tail=index%28;
+                if (depth+3>64) { return NfcFailure("DecompositionDepth"); }
+                if (tail!=0) { stack.Set(depth,4519+tail); depth+=1; }
+                stack.Set(depth,4449+(index%588)/28); depth+=1;
+                stack.Set(depth,4352+index/588); depth+=1;
+                continue;
+            }
+            if (table.Decompositions.Has(point)) {
+                const decomposition=table.Decompositions.Get(point);
+                if (decomposition.Len()<1 || decomposition.Len()>8) { return NfcFailure("InvalidDecomposition"); }
+                const decompositionBytes=decomposition.AsBytes();
+                if (decompositionBytes.Len()<1 || decompositionBytes.Len()>8 || !Utf8.valid(decompositionBytes)) { return NfcFailure("InvalidDecomposition"); }
+                const first=Utf8.read(decompositionBytes,0);
+                if (first.size<1 || !ValidScalar(first.point)) { return NfcFailure("InvalidDecomposition"); }
+                if (first.size<decompositionBytes.Len()) {
+                    const second=Utf8.read(decompositionBytes,first.size);
+                    if (second.size<1 || first.size+second.size!=decompositionBytes.Len() || !ValidScalar(second.point) || depth+2>64) {
+                        return NfcFailure("InvalidDecomposition");
+                    }
+                    stack.Set(depth,second.point); depth+=1;
+                }
+                if (depth>=64) { return NfcFailure("DecompositionDepth"); }
+                stack.Set(depth,first.point); depth+=1;
+                continue;
+            }
+            const cls=CombiningClass(table,point);
+            if (cls<0) { return NfcFailure("InvalidCombiningClass"); }
+            if (ordered.Len()>=maxScalars) { return NfcFailure("ScalarBudget"); }
+            var position=ordered.Len();
+            ordered.Push(point); classes.Push(cls);
+            // Stable canonical-order insertion: never cross a starter or
+            // reorder equal combining classes. All comparisons metered.
+            while (position>0 && cls!=0) {
+                if (work>=maxWork) { return NfcFailure("WorkBudget"); }
+                work+=1;
+                const previousClass=classes.Get(position-1);
+                if (previousClass<=cls) { break; }
+                ordered.Set(position,ordered.Get(position-1));
+                classes.Set(position,previousClass);
+                position-=1;
+            }
+            ordered.Set(position,point); classes.Set(position,cls);
+        }
+    }
+    const result: List<int32> = List.New();
+    var starter=-1; var lastClass=0;
+    for index in 0..ordered.Len() {
+        if (work>=maxWork) { return NfcFailure("WorkBudget"); }
+        work+=1;
+        const point=ordered.Get(index); const cls=classes.Get(index);
+        if (starter>=0 && (lastClass==0 || lastClass<cls)) {
+            const composed=TableComposition(table,result.Get(starter),point);
+            if (composed==-2) { return NfcFailure("InvalidComposition"); }
+            if (composed>=0) {
+                result.Set(starter,composed);
+                continue;
+            }
+        }
+        if (cls==0) { starter=result.Len(); }
+        result.Push(point); lastClass=cls;
+    }
+    var byteCount=0;
+    for i in 0..result.Len() { byteCount+=Utf8.encode(result.Get(i)).Len(); }
+    const output=Bytes.New(byteCount); var cursor=0;
+    for i in 0..result.Len() {
+        const encoded=Utf8.encode(result.Get(i));
+        for j in 0..encoded.Len() { output[cursor]=encoded[j]; cursor+=1; }
+    }
+    return new CanonicalNfcResult { Ok:true, Code:"", Text:output.AsString(), Scalars:result.Len(), Work:work };
+}
