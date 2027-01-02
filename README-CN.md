@@ -11,6 +11,8 @@
 ## SafeTensors 模型头部解析
 
 `InspectModelHeader(prefix,logicalFileBytes,maxHeaderBytes,maxTensors)` 接受调用方提供的精确 8 字节长度及 JSON 头部、完整逻辑文件长度，返回类型化 tensor 名、dtype、shape、相对数据段起止偏移。不读模型文件、不加载任何权重、无网络。支持 F32、F16、BF16、F64、整数常用宽度和 BOOL 的布局验证，支持标量与零长度 tensor。拒绝重复解码键、错误字段、无效范围、计算溢出、空洞、重叠及超限输入；不验证权重内容、哈希、文件真实长度或音质。Wang1.1.0 macOS ARM64 CWANG=0：严格检查通过，新合成测试 VM/WBC/Native 各4/4，原语音契约 VM3/3。1 TiB 逻辑 tensor 仅验证小头部，不创建大文件。
+
+`InspectShardWeightIndex` 增加有界 SafeTensors 分片索引结构检查：逐片验证调用方提供的头部、确保每个唯一张量与一个不透明分片标识精确对应，并核对 `total_size` 与逻辑数据区字节总数；按索引顺序返回命名范围。不涉及文件路径解析、完整文件身份、权重载荷验证、模型执行或语音生成。详见 [分片权重索引](docs/ShardWeightIndex.md)。
 本地纯 Wang 推理、AI 角色音色/情绪、原创音色设计、获授权参考音频、CPU/GPU、量化和高性能 CLI 批处理的具体路线见 PLAN；当前未实现这些推理能力。
 
 ## 音频客观分析与语义模型结果描述

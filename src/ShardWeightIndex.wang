@@ -1,0 +1,202 @@
+// Structural planning for a caller-supplied Hugging Face SafeTensors shard index.
+// IDs are opaque labels. No file path construction, IO, payload hash or model execution.
+import JsonWire;
+import Utf8;
+import "./SafeTensor.wang" as SafeTensor;
+
+pub class ShardHeaderInput {
+    ShardId: string;
+    Prefix: bytes;
+    LogicalFileBytes: int64;
+}
+pub class ShardTensorRange {
+    Name: string;
+    ShardId: string;
+    Dtype: string;
+    Shape: List<int64>;
+    AbsoluteOffset: int64;
+    ByteCount: int64;
+}
+pub class ShardWeightIndex {
+    Ok: bool;
+    Code: string;
+    TotalDataBytes: int64;
+    HasDeclaredParameterCount: bool;
+    DeclaredParameterCount: int64;
+    Ranges: List<ShardTensorRange>;
+}
+
+fn Reject(code: string) -> ShardWeightIndex {
+    return new ShardWeightIndex { Ok:false, Code:code, TotalDataBytes:0,
+        HasDeclaredParameterCount:false, DeclaredParameterCount:0, Ranges:List.New() };
+}
+fn ValidShardId(id: string) -> bool {
+    const scalarLength=id.Len();
+    if (scalarLength<13 || scalarLength>256) { return false; }
+    const data=id.AsBytes();
+    if (data.Len()<13 || data.Len()>256 || data[0]==46 || !id.EndsWith(".safetensors")) { return false; }
+    for i in 0..data.Len() {
+        const c=data[i];
+        if (!((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) ||
+            c==45 || c==95 || c==46)) { return false; }
+    }
+    return true;
+}
+class IndexReader {
+    Scan: JsonWire.Scan;
+    Index: int32;
+    Valid: bool;
+
+    fn Kind() -> string {
+        if (self.Index<self.Scan.tokens.Len()) { return self.Scan.tokens.Get(self.Index).kind; }
+        return "";
+    }
+    fn Advance() {
+        self.Index+=1;
+        while (self.Kind()=="colon" || self.Kind()=="comma") { self.Index+=1; }
+    }
+    fn Consume(kind: string) -> bool {
+        if (!self.Valid || self.Kind()!=kind) { self.Valid=false; return false; }
+        self.Advance();
+        return true;
+    }
+    fn Text(kind: string) -> string {
+        if (!self.Valid || self.Kind()!=kind) { self.Valid=false; return ""; }
+        const token=self.Scan.tokens.Get(self.Index);
+        self.Advance();
+        if (token.end-token.start>4096) { self.Valid=false; return ""; }
+        const decoded=JsonWire.decode_string_window(self.Scan.data,token.start,token.end-token.start,4096,4096);
+        if (!decoded.ok) { self.Valid=false; return ""; }
+        return decoded.data.AsString();
+    }
+    fn NonnegativeI64() -> int64 {
+        if (!self.Valid || self.Kind()!="number") { self.Valid=false; return -1; }
+        const token=self.Scan.tokens.Get(self.Index);
+        self.Advance();
+        const parsed=JsonWire.read_i64_window(self.Scan.data,token.start,token.end-token.start);
+        if (!parsed.ok || parsed.value<0 || self.Scan.data[token.start]==45) { self.Valid=false; return -1; }
+        return parsed.value;
+    }
+}
+class ParsedIndex {
+    Valid: bool;
+    Total: int64;
+    HasParameters: bool;
+    Parameters: int64;
+    Names: List<string>;
+    Shards: List<string>;
+}
+fn ParseIndex(data: bytes,maxIndexBytes: int32,maxTensors: int32) -> ParsedIndex {
+    const out=new ParsedIndex { Valid:false, Total:-1, HasParameters:false, Parameters:0,
+        Names:List.New(), Shards:List.New() };
+    if (!Utf8.valid(data)) { return out; }
+    const scan=JsonWire.scan_window(data,0,data.Len(),maxIndexBytes,8,100000);
+    if (!scan.ok) { return out; }
+    const reader=new IndexReader { Scan:scan, Index:0, Valid:true };
+    if (!reader.Consume("object_start")) { return out; }
+    var sawMetadata=false;
+    var sawMap=false;
+    const seen: Set<string> = Set.New();
+    while (reader.Valid && reader.Kind()!="object_end") {
+        const key=reader.Text("key");
+        if (key=="metadata" && !sawMetadata) {
+            sawMetadata=true;
+            if (!reader.Consume("object_start")) { return out; }
+            while (reader.Valid && reader.Kind()!="object_end") {
+                const field=reader.Text("key");
+                if (field=="total_size" && out.Total<0) {
+                    out.Total=reader.NonnegativeI64();
+                } else if (field=="total_parameters" && !out.HasParameters) {
+                    out.HasParameters=true;
+                    out.Parameters=reader.NonnegativeI64();
+                } else { return out; }
+            }
+            if (!reader.Consume("object_end")) { return out; }
+        } else if (key=="weight_map" && !sawMap) {
+            sawMap=true;
+            if (!reader.Consume("object_start")) { return out; }
+            while (reader.Valid && reader.Kind()!="object_end") {
+                const name=reader.Text("key");
+                const shard=reader.Text("string");
+                if (!reader.Valid || name=="" || !ValidShardId(shard) ||
+                    seen.Has(name) || out.Names.Len()>=maxTensors) { return out; }
+                seen.Add(name);
+                out.Names.Push(name);
+                out.Shards.Push(shard);
+            }
+            if (!reader.Consume("object_end")) { return out; }
+        } else { return out; }
+    }
+    if (!reader.Consume("object_end") || reader.Index!=scan.tokens.Len() ||
+        !sawMetadata || !sawMap || out.Total<0 || out.Names.Len()==0) { return out; }
+    out.Valid=true;
+    return out;
+}
+
+// First supported index profile: metadata.total_size plus optional informational
+// total_parameters, and a unique weight_map from names to SafeTensors basenames.
+// Coverage is exact across all caller-supplied prefixes, not a payload trust claim.
+pub fn InspectShardWeightIndex(indexData: bytes,headers: List<ShardHeaderInput>,
+    maxIndexBytes: int32,maxHeaderBytes: int32,maxTotalPrefixBytes: int64,maxTensors: int32,
+    maxLogicalDataBytes: int64) -> ShardWeightIndex {
+    if (maxIndexBytes<2 || maxIndexBytes>1048576 || maxHeaderBytes<2 ||
+        maxHeaderBytes>1048576 || maxTotalPrefixBytes<10 || maxTotalPrefixBytes>16777216 ||
+        maxTensors<1 || maxTensors>16384 || maxLogicalDataBytes<0 ||
+        headers.Len()<1 || headers.Len()>16 || indexData.Len()<2 ||
+        indexData.Len()>maxIndexBytes) { return Reject("InvalidBounds"); }
+    const parsed=ParseIndex(indexData,maxIndexBytes,maxTensors);
+    if (!parsed.Valid) { return Reject("InvalidWeightIndex"); }
+    if (parsed.Total>maxLogicalDataBytes) { return Reject("LogicalDataBudget"); }
+
+    // The index and headers route names only. Never interpret labels as paths.
+    const expected: Map<string,string> = Map.New();
+    for i in 0..parsed.Names.Len() { expected.Set(parsed.Names.Get(i),parsed.Shards.Get(i)); }
+    const seenIds: Set<string> = Set.New();
+    const shardByName: Map<string,int32> = Map.New();
+    const tensorByName: Map<string,int32> = Map.New();
+    const layouts: List<SafeTensor.Layout> = List.New();
+    var total: int64=0;
+    var prefixTotal: int64=0;
+    var perShard=maxTensors;
+    if (perShard>4096) { perShard=4096; }
+    for i in 0..headers.Len() {
+        const input=headers.Get(i);
+        const id=input.ShardId;
+        if (!ValidShardId(id) || seenIds.Has(id)) { return Reject("InvalidOrDuplicateShard"); }
+        seenIds.Add(id);
+        const prefixLength=input.Prefix.Len();
+        if (prefixLength<10 || prefixLength>maxHeaderBytes+8) { return Reject("InvalidShardHeader"); }
+        const length=prefixLength as int64;
+        if (length>maxTotalPrefixBytes-prefixTotal) { return Reject("PrefixBudget"); }
+        prefixTotal+=length;
+        const layout=SafeTensor.Inspect(input.Prefix,input.LogicalFileBytes,maxHeaderBytes,perShard);
+        if (!layout.Ok) { return Reject("InvalidShardHeader"); }
+        if (layout.Tensors.Len()==0) { return Reject("EmptyShard"); }
+        if (layout.DataBytes>maxLogicalDataBytes-total) { return Reject("LogicalDataBudget"); }
+        total+=layout.DataBytes;
+        for j in 0..layout.Tensors.Len() {
+            const tensor=layout.Tensors.Get(j);
+            if (tensorByName.Has(tensor.Name)) { return Reject("DuplicateShardTensor"); }
+            if (tensorByName.Len()>=maxTensors) { return Reject("TensorBudget"); }
+            if (!expected.Has(tensor.Name) || expected.Get(tensor.Name)!=id) { return Reject("TensorMappingMismatch"); }
+            shardByName.Set(tensor.Name,i);
+            tensorByName.Set(tensor.Name,j);
+        }
+        layouts.Push(layout);
+    }
+    if (tensorByName.Len()!=parsed.Names.Len()) { return Reject("MissingMappedTensor"); }
+    if (total!=parsed.Total) { return Reject("TotalSizeMismatch"); }
+    // Return ranges in declared index order, independent of supplied shard ordering.
+    const ordered: List<ShardTensorRange> = List.New();
+    for i in 0..parsed.Names.Len() {
+        const name=parsed.Names.Get(i);
+        const layout=layouts.Get(shardByName.Get(name));
+        const tensor=layout.Tensors.Get(tensorByName.Get(name));
+        const shape: List<int64> = List.New();
+        for k in 0..tensor.Shape.Len() { shape.Push(tensor.Shape.Get(k)); }
+        ordered.Push(new ShardTensorRange { Name:name, ShardId:parsed.Shards.Get(i), Dtype:tensor.Dtype,
+            Shape:shape, AbsoluteOffset:layout.DataStart+tensor.Begin, ByteCount:tensor.End-tensor.Begin });
+    }
+    return new ShardWeightIndex { Ok:true, Code:"", TotalDataBytes:total,
+        HasDeclaredParameterCount:parsed.HasParameters, DeclaredParameterCount:parsed.Parameters, Ranges:ordered };
+}

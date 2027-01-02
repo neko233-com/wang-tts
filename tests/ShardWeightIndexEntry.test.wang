@@ -1,0 +1,21 @@
+import "../src/Lib.wang" as Tts;
+import "../src/ShardWeightIndex.wang" as ShardIndex;
+
+@Test
+fn ShardIndexPublicEntryExactScalar() {
+    const raw=r#"{"x":{"dtype":"F32","shape":[],"data_offsets":[0,4]}}"#.AsBytes();
+    const prefix=Bytes.New(raw.Len()+8); var len=raw.Len();
+    for i in 0..8 { prefix[i]=len%256; len/=256; }
+    for i in 0..raw.Len() { prefix[i+8]=raw[i]; }
+    const headers: List<ShardIndex.ShardHeaderInput> = List.New();
+    const fileBytes=prefix.Len() as int64+4;
+    const headerBytes=prefix.Len() as int64;
+    headers.Push(new ShardIndex.ShardHeaderInput { ShardId:"scalar.safetensors", Prefix:prefix, LogicalFileBytes:fileBytes });
+    const index=r#"{"metadata":{"total_size":4},"weight_map":{"x":"scalar.safetensors"}}"#.AsBytes();
+    const out=Tts.InspectShardWeightIndex(index,headers,index.Len(),4096,headerBytes,1,4);
+    Assert(out.Ok);
+    AssertEq(out.Ranges.Len(),1);
+    AssertEq(out.Ranges.Get(0).Shape.Len(),0);
+    AssertEq(out.Ranges.Get(0).AbsoluteOffset,headerBytes);
+    AssertEq(out.Ranges.Get(0).ByteCount,4);
+}

@@ -1,0 +1,143 @@
+import "../src/ShardWeightIndex.wang" as ShardIndex;
+
+fn Prefix(header: string) -> bytes {
+    const raw=header.AsBytes();
+    const prefix=Bytes.New(raw.Len()+8);
+    var remainder=raw.Len();
+    for i in 0..8 { prefix[i]=remainder%256; remainder/=256; }
+    for i in 0..raw.Len() { prefix[i+8]=raw[i]; }
+    return prefix;
+}
+fn Header(id: string,header: string,dataBytes: int64) -> ShardIndex.ShardHeaderInput {
+    const prefix=Prefix(header);
+    return new ShardIndex.ShardHeaderInput { ShardId:id, Prefix:prefix,
+        LogicalFileBytes:prefix.Len() as int64+dataBytes };
+}
+fn A() -> ShardIndex.ShardHeaderInput {
+    return Header("first.safetensors",r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"z":{"dtype":"F16","shape":[0],"data_offsets":[8,8]}}"#,8);
+}
+fn B() -> ShardIndex.ShardHeaderInput {
+    return Header("second.safetensors",r#"{"b":{"dtype":"BF16","shape":[1,2],"data_offsets":[0,4]}}"#,4);
+}
+fn IndexText(total: int64) -> string {
+    return r#"{"weight_map":{"b":"second.safetensors","z":"first.safetensors","a":"first.safetensors"},"metadata":{"total_size":"#+ToString(total)+r#","total_parameters":999}}"#;
+}
+fn Check(index: string,headers: List<ShardIndex.ShardHeaderInput>) -> ShardIndex.ShardWeightIndex {
+    return ShardIndex.InspectShardWeightIndex(index.AsBytes(),headers,4096,4096,8192,16,1024);
+}
+fn Refused(out: ShardIndex.ShardWeightIndex,code: string) {
+    Assert(!out.Ok);
+    AssertEq(out.Code,code);
+    AssertEq(out.TotalDataBytes,0);
+    Assert(!out.HasDeclaredParameterCount);
+    AssertEq(out.DeclaredParameterCount,0);
+    AssertEq(out.Ranges.Len(),0);
+}
+
+@Test
+fn ShardIndexExactCoverageAndOrder() {
+    const first=A(); const second=B();
+    const firstBytes=first.Prefix.Len() as int64;
+    const secondBytes=second.Prefix.Len() as int64;
+    const headers: List<ShardIndex.ShardHeaderInput> = List.New();
+    headers.Push(second); headers.Push(first);
+    const out=Check(IndexText(12),headers);
+    Assert(out.Ok);
+    AssertEq(out.TotalDataBytes,12);
+    Assert(out.HasDeclaredParameterCount);
+    AssertEq(out.DeclaredParameterCount,999);
+    AssertEq(out.Ranges.Len(),3);
+    AssertEq(out.Ranges.Get(0).Name,"b");
+    AssertEq(out.Ranges.Get(0).ShardId,"second.safetensors");
+    AssertEq(out.Ranges.Get(0).Dtype,"BF16");
+    AssertEq(out.Ranges.Get(0).Shape.Len(),2);
+    AssertEq(out.Ranges.Get(0).Shape.Get(0),1);
+    AssertEq(out.Ranges.Get(0).Shape.Get(1),2);
+    AssertEq(out.Ranges.Get(0).AbsoluteOffset,secondBytes);
+    AssertEq(out.Ranges.Get(0).ByteCount,4);
+    AssertEq(out.Ranges.Get(1).Name,"z");
+    AssertEq(out.Ranges.Get(1).AbsoluteOffset,firstBytes+8);
+    AssertEq(out.Ranges.Get(1).ByteCount,0);
+    AssertEq(out.Ranges.Get(2).Name,"a");
+    AssertEq(out.Ranges.Get(2).AbsoluteOffset,firstBytes);
+    AssertEq(out.Ranges.Get(2).ByteCount,8);
+    // The declared model parameter count is informational, not tensor coverage.
+    const reordered: List<ShardIndex.ShardHeaderInput> = List.New();
+    reordered.Push(A()); reordered.Push(B());
+    const again=Check(IndexText(12),reordered);
+    Assert(again.Ok);
+    for i in 0..3 {
+        AssertEq(again.Ranges.Get(i).Name,out.Ranges.Get(i).Name);
+        AssertEq(again.Ranges.Get(i).AbsoluteOffset,out.Ranges.Get(i).AbsoluteOffset);
+    }
+}
+@Test
+fn ShardIndexRejectsIncompleteOrInconsistentCoverage() {
+    const headers: List<ShardIndex.ShardHeaderInput> = List.New();
+    headers.Push(A()); headers.Push(B());
+    Refused(Check(IndexText(13),headers),"TotalSizeMismatch");
+    Refused(Check(r#"{"metadata":{"total_size":8},"weight_map":{"a":"first.safetensors","z":"first.safetensors"}}"#,headers),"TensorMappingMismatch");
+    Refused(Check(r#"{"metadata":{"total_size":12},"weight_map":{"a":"second.safetensors","z":"first.safetensors","b":"second.safetensors"}}"#,headers),"TensorMappingMismatch");
+    const partial: List<ShardIndex.ShardHeaderInput> = List.New(); partial.Push(A());
+    Refused(Check(IndexText(12),partial),"MissingMappedTensor");
+    const duplicateIds: List<ShardIndex.ShardHeaderInput> = List.New();
+    duplicateIds.Push(A()); duplicateIds.Push(A());
+    Refused(Check(IndexText(12),duplicateIds),"InvalidOrDuplicateShard");
+    const duplicateNames: List<ShardIndex.ShardHeaderInput> = List.New();
+    duplicateNames.Push(A());
+    duplicateNames.Push(Header("second.safetensors",r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#,4));
+    Refused(Check(IndexText(12),duplicateNames),"DuplicateShardTensor");
+    const invalidHeader: List<ShardIndex.ShardHeaderInput> = List.New();
+    invalidHeader.Push(A());
+    invalidHeader.Push(Header("second.safetensors",r#"{"b":{"dtype":"BF16","shape":[1,2],"data_offsets":[0,4]}}"#,3));
+    Refused(Check(IndexText(12),invalidHeader),"InvalidShardHeader");
+}
+@Test
+fn ShardIndexStrictMetadataAndResourceLimits() {
+    const headers: List<ShardIndex.ShardHeaderInput> = List.New();
+    headers.Push(A()); headers.Push(B());
+    Refused(Check(r#"{"metadata":{"total_size":12},"weight_map":{"a":"first.safetensors","\u0061":"first.safetensors","z":"first.safetensors","b":"second.safetensors"}}"#,headers),"InvalidWeightIndex");
+    Refused(Check(r#"{"metadata":{"total_size":12,"total_size":12},"weight_map":{"a":"first.safetensors","z":"first.safetensors","b":"second.safetensors"}}"#,headers),"InvalidWeightIndex");
+    Refused(Check(r#"{"metadata":{"total_size":12.0},"weight_map":{"a":"first.safetensors","z":"first.safetensors","b":"second.safetensors"}}"#,headers),"InvalidWeightIndex");
+    Refused(Check(r#"{"metadata":{"total_size":12},"weight_map":{"a":"first.bin","z":"first.safetensors","b":"second.safetensors"}}"#,headers),"InvalidWeightIndex");
+    var longId="";
+    for i in 0..245 { longId+="a"; }
+    longId+=".safetensors";
+    AssertEq(longId.Len(),257);
+    const badLabel: List<ShardIndex.ShardHeaderInput> = List.New();
+    badLabel.Push(Header(longId,r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"z":{"dtype":"F16","shape":[0],"data_offsets":[8,8]}}"#,8));
+    badLabel.Push(B());
+    Refused(Check(IndexText(12),badLabel),"InvalidOrDuplicateShard");
+
+    Refused(Check(r#"{"metadata":{"total_size":12,"comment":"preview"},"weight_map":{"a":"first.safetensors","z":"first.safetensors","b":"second.safetensors"}}"#,headers),"InvalidWeightIndex");
+    const index=IndexText(12).AsBytes();
+    Refused(ShardIndex.InspectShardWeightIndex(index,headers,index.Len()-1,4096,8192,16,1024),"InvalidBounds");
+    Refused(ShardIndex.InspectShardWeightIndex(index,headers,4096,20,8192,16,1024),"InvalidShardHeader");
+    Refused(ShardIndex.InspectShardWeightIndex(index,headers,4096,4096,8192,2,1024),"InvalidWeightIndex");
+    const cap=headers.Get(0).Prefix.Len() as int64+headers.Get(1).Prefix.Len() as int64;
+    Refused(ShardIndex.InspectShardWeightIndex(index,headers,4096,4096,cap-1,16,1024),"PrefixBudget");
+    Refused(ShardIndex.InspectShardWeightIndex(index,headers,4096,4096,cap,16,11),"LogicalDataBudget");
+    Assert(ShardIndex.InspectShardWeightIndex(index,headers,index.Len(),4096,cap,3,12).Ok);
+}
+@Test
+fn ShardIndexLargeLogicalExtentWithTinyPrefixes() {
+    const headers: List<ShardIndex.ShardHeaderInput> = List.New();
+    headers.Push(Header("wide.safetensors",r#"{"large":{"dtype":"F32","shape":[274877906944],"data_offsets":[0,1099511627776]}}"#,1099511627776));
+    headers.Push(Header("tiny.safetensors",r#"{"tail":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}"#,2));
+    const index=r#"{"metadata":{"total_size":1099511627778},"weight_map":{"large":"wide.safetensors","tail":"tiny.safetensors"}}"#.AsBytes();
+    const cap=headers.Get(0).Prefix.Len() as int64+headers.Get(1).Prefix.Len() as int64;
+    Assert(cap<256);
+    const out=ShardIndex.InspectShardWeightIndex(index,headers,4096,4096,cap,2,1099511627778);
+    Assert(out.Ok);
+    AssertEq(out.TotalDataBytes,1099511627778);
+    AssertEq(out.Ranges.Get(0).ByteCount,1099511627776);
+    AssertEq(out.Ranges.Get(1).ByteCount,2);
+    Assert(!out.HasDeclaredParameterCount);
+
+    // Two logical data extents would add to 2^63; only headers are allocated.
+    const nearLimit: List<ShardIndex.ShardHeaderInput> = List.New();
+    nearLimit.Push(Header("large.safetensors",r#"{"large":{"dtype":"U8","shape":[281474976710655,32768],"data_offsets":[0,9223372036854743040]}}"#,9223372036854743040));
+    nearLimit.Push(Header("small.safetensors",r#"{"small":{"dtype":"U8","shape":[32768],"data_offsets":[0,32768]}}"#,32768));
+    const limitIndex=r#"{"metadata":{"total_size":9223372036854775807},"weight_map":{"large":"large.safetensors","small":"small.safetensors"}}"#.AsBytes();
+    Refused(ShardIndex.InspectShardWeightIndex(limitIndex,nearLimit,4096,4096,512,2,9223372036854775807),"LogicalDataBudget");
+}

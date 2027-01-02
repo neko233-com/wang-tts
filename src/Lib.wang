@@ -1,5 +1,6 @@
 import Utf8;
 import "./SafeTensor.wang" as SafeTensor;
+import "./ShardWeightIndex.wang" as ShardIndex;
 import "./AudioAnalysis.wang" as AudioAnalysis;
 import "./Tensor.wang" as Tensor;
 import "./AudioFeatures.wang" as AudioFeatures;
@@ -119,6 +120,12 @@ pub fn ValidatePcm(profile: VoiceProfile, job: SpeechJob, pcm: bytes, maxPcmByte
 pub fn InspectModelHeader(prefix: bytes, logicalFileBytes: int64, maxHeaderBytes: int32, maxTensors: int32) -> SafeTensor.Layout {
     return SafeTensor.Inspect(prefix,logicalFileBytes,maxHeaderBytes,maxTensors);
 }
+pub fn InspectShardWeightIndex(indexData: bytes, headers: List<ShardIndex.ShardHeaderInput>,
+    maxIndexBytes: int32, maxHeaderBytes: int32, maxTotalPrefixBytes: int64, maxTensors: int32,
+    maxLogicalDataBytes: int64) -> ShardIndex.ShardWeightIndex {
+    return ShardIndex.InspectShardWeightIndex(indexData,headers,maxIndexBytes,maxHeaderBytes,maxTotalPrefixBytes,maxTensors,maxLogicalDataBytes);
+}
+
 
 // Objective metrics on caller-provided PCM, not semantic inference.
 pub fn AnalyzeQ31(pcm: bytes, sampleRate: int32, channels: int32, silenceAbsQ31: int64, maxPcmBytes: int64) -> AudioAnalysis.PcmAnalysis {
